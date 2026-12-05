@@ -17,12 +17,49 @@ export interface CmLike {
 	// 答得出一个位置；只有落点所在的区块不在已渲染的视口里时才返回 null（短盖的第二个读数
 	// 拿它取视口里最后一条可见行，见 settleShortCover）。
 	posAtCoords(coords: { x: number; y: number }): number | null;
-	coordsAtPos(pos: number): { top: number } | null;
+	coordsAtPos(pos: number): { top: number; bottom?: number } | null;
 	// CM6 公开 API：把一次几何测量排到下一帧。交换后过期的高度图，只有在 CM6 跑一趟测量
 	// 之后才变真 —— 而它不会仅仅因为我们在轮询就去排这一趟。由我们自己请求，正是缩短那段
 	// 「垃圾测量」窗口的原因。
 	requestMeasure(): void;
 	defaultLineHeight: number;
+	// 编辑器的内容根节点。表格 widget 的 DOM（`table.table-editor`）挂在它下面 —— 表格内部的
+	// 行在 CM6 几何上是一个整体块（见 lineTopReliable），要量某一行的像素位置只能下到 DOM。
+	// 可选：测试替身不一定建 DOM。
+	contentDOM?: HTMLElement;
+}
+
+// 一个 pos 的行级几何**能不能用**。Obsidian 的原生源码编辑器把一张管道表格渲染成**一个**
+// 整体 widget（DOM 里是 `table.table-editor`，不再是 94 条 `.cm-line`），而 CM6 对 widget
+// 内部的位置答不出行级矩形 —— 实测：一张 94 行表格里，`coordsAtPos(第 10 行)` 与
+// `coordsAtPos(第 60 行)` 返回**同一个**矩形（顶到表格顶、底到表格底，高 2800+），
+// `posAtCoords` 沿着表格往下探 200 像素也一律答同一个 pos。也就是说，表格内部的行在几何上
+// 是**不可见**的，任何「这一行坐在视口哪里」的读数都只是在报整块表格的位置。
+//
+// 那些读数正是 2026-12-05 用户报的「先显示关闭前的位置，然后一下被拽到表格最上面之上那行」
+// 的全部原因：`relandSourcePixels` 量到「表格顶」与视口顶的差，判成「偏了半屏以上」，于是
+// 把**已经落对的**视口拽回表格顶。core 的 `applyScroll` 反而落得对 —— 它按区块插值，表格
+// 等高行时插值恰好精确。
+//
+// 判据：同一个 pos 的矩形若与**视口顶那个 pos** 的矩形相同（上下沿都差不到 1px），这个 pos
+// 就落在整体块里，行级几何不可信。返回 false 的调用方一律当作「没有可信读数」放弃纠正，
+// 绝不拿整块的位置去推行的位置。视口顶端探不到 pos（落点不在已渲染区）时答 false：无从
+// 比较就没有可信度可言，与其它闸门「拿不到数字就当没有」一致。
+function lineTopReliable(cm: CmLike, pos: number, coords: { top: number; bottom?: number }): boolean {
+	const scroller = cm.scrollDOM;
+	const rect = scroller.getBoundingClientRect();
+	const anchor = cm.posAtCoords({ x: rect.left + rect.width / 2, y: rect.top + 2 });
+	if (anchor === null || anchor === pos)
+		return false;
+	const other = cm.coordsAtPos(anchor);
+	if (!other)
+		return false;
+	if (Math.abs(other.top - coords.top) > 1)
+		return true;
+	// 上沿相同还不够：同一行里不同 pos 本来就同顶，要连下沿一起相同才是「整块」。
+	if (coords.bottom === undefined || other.bottom === undefined)
+		return true;
+	return Math.abs(other.bottom - coords.bottom) > 1;
 }
 
 // 移动端恢复后漂移纠正（relandDriftedScroll）的有界预算。给得宽：移动端渲染在 open 之后
@@ -275,9 +312,13 @@ export class SourcePixelCorrector {
 			if (from < cm.viewport.from || from >= cm.viewport.to)
 				return null;
 			const coords = cm.coordsAtPos(from);
-			return coords
-				? coords.top - scroller.getBoundingClientRect().top
-				: null;
+			if (!coords)
+				return null;
+			// 目标行落在整体块（原生表格 widget）里时，这个矩形报的是整块的位置：拿它算
+			// 「这一行离视口顶多远」得到的是「表格顶离视口顶多远」，纠正会把落点拽回表格顶。
+			if (!lineTopReliable(cm, from, coords))
+				return null;
+			return coords.top - scroller.getBoundingClientRect().top;
 		};
 	}
 
@@ -303,6 +344,95 @@ export class SourcePixelCorrector {
 			const coords = cm.coordsAtPos(at);
 			return coords ? coords.top - rect.top : null;
 		};
+	}
+
+	// 保存那一行是不是落在**整体块**里（原生表格 widget）：几何上量不出它在视口哪里，所以
+	// 一切按像素纠正的路径都得让路。判据复用 lineTopReliable —— 那一行与视口顶那个 pos 的
+	// 矩形相同就是整体块。文档还没到位、行超出 EOF、行未渲染时一律答 false（走得通的读数
+	// 之后会被自己的闸门重新判一次，这里只负责拦住「注定白等」的那一种）。
+	private targetInOpaqueBlock(view: MarkdownView, cm: CmLike, targetLine1Based: number): boolean {
+		if (!this.docMatchesView(view, cm))
+			return false;
+		if (targetLine1Based + 1 > cm.state.doc.lines)
+			return false;
+		const from = cm.state.doc.line(targetLine1Based + 1).from;
+		if (from < cm.viewport.from || from >= cm.viewport.to)
+			return false;
+		const coords = cm.coordsAtPos(from);
+		if (!coords)
+			return false;
+		return !lineTopReliable(cm, from, coords);
+	}
+
+	// 目标行落在**原生表格 widget** 里时，量出它真实的像素位置 —— 交回「相对滚动容器顶的偏移」，
+	// 量不出时交回 null。
+	//
+	// 为什么必须下到 DOM：这张表格在 CM6 里是**一个**整体块（见 lineTopReliable），
+	// `coordsAtPos` 对块内任意行都回同一个矩形，而 core 的 `applyScroll` 拿块平均插值落点 ——
+	// 2026-12-06 实测目标行与块内真实位置差了 1000 像素以上（第 55 行该在 1606，core 落在 2647）。
+	// 于是插件既不能信 coordsAtPos，也不能白等，只能自己量。
+	//
+	// DOM 结构（Obsidian 原生渲染，实测 94 行表格）：`table.table-editor > thead > tr`（表头那一行）
+	// 加 `tbody > tr`（数据行，与 markdown 的数据行一一对应，**不含** `|---|` 分隔行）。
+	//
+	// 换算的基准是**目标行在表内第几行**。表内行号由调用方给（targetLine1Based 是全文行号，
+	// 表格起始行由 tableStartLine 从 DOM 与块的对应关系里取）。这条路径只服务「目标行确定属于
+	// 某张表」的场景，所以拿不到表起始行时交回 null，由调用方退回不纠正。
+	private tableRowOffset(cm: CmLike, block: { line: number; from: number; to: number }, targetLine1Based: number): number | null {
+		const contentDOM = cm.contentDOM;
+		if (!contentDOM)
+			return null;
+		const scroller = cm.scrollDOM;
+		const tables = Array.from(contentDOM.querySelectorAll('table.table-editor'));
+		if (tables.length === 0)
+			return null;
+		const scrollerRect = scroller.getBoundingClientRect();
+		// 块起点 pos 就是这张表第一行的 pos：拿它和 DOM 顺序里的第一张表对齐。对不上说明那张表
+		// 还没渲染出来（或者不是这一块），交回 null 让调用方退回不纠正。
+		for (const table of tables) {
+			const line = block.line;
+			const from = cm.state.doc.line(line).from;
+			if (from !== block.from)
+				continue;
+			const headRows = Array.from(table.querySelectorAll(':scope > thead > tr'));
+			const bodyRows = Array.from(table.querySelectorAll(':scope > tbody > tr'));
+			const spanLines = headRows.length + 1 + bodyRows.length;
+			if (targetLine1Based + 1 >= line && targetLine1Based + 1 < line + spanLines) {
+				const k = targetLine1Based + 1 - line + 1; // 表内第几行（表头为 1）
+				let rect: DOMRect | null = null;
+				if (k === 1)
+					rect = headRows.length > 0 ? headRows[0].getBoundingClientRect() : null;
+				else if (k === 2)
+					rect = headRows.length > 0 ? headRows[headRows.length - 1].getBoundingClientRect() : null;
+				else {
+					const idx = k - 3;
+					rect = idx >= 0 && idx < bodyRows.length ? bodyRows[idx].getBoundingClientRect() : null;
+				}
+				if (!rect)
+					return null;
+				// 分隔行（k === 2）没有自己的元素：它钉住的是表头下沿。
+				const top = k === 2 ? rect.bottom : rect.top;
+				return top - scrollerRect.top;
+			}
+			return null;
+		}
+		return null;
+	}
+
+	// 目标行所在那个**整体块**的起点：起始行号与起始 pos。判据是 CM6 的块区间 —— 整体块的
+	// `from` 落在表格表头那一行上。`lineBlockAt` 不在 CmLike 里（Obsidian 的 EditorView 有它，
+	// 测试替身没有），摸不到时交回 null —— 调用方据此退回「不纠正」，绝不猜。
+	private tableBlockStart(cm: CmLike, targetLine1Based: number): { line: number; from: number; to: number } | null {
+		const at = (cm.state.doc as { lineAt?: (pos: number) => { number: number } }).lineAt;
+		const blockAt = (cm as unknown as { lineBlockAt?: (pos: number) => { from: number } | null }).lineBlockAt;
+		if (typeof at !== 'function' || typeof blockAt !== 'function')
+			return null;
+		const block = blockAt.call(cm, cm.state.doc.line(targetLine1Based + 1).from);
+		if (!block)
+			return null;
+		const blockTo = (block as { to?: number }).to ?? block.from;
+		const start = at.call(cm.state.doc, block.from).number;
+		return { line: start, from: block.from, to: blockTo };
 	}
 
 	// 一次注入的 open，它的落点**到底过去没有** —— 「core 在 open 那一刻同步施加了它」是那条
@@ -409,7 +539,15 @@ export class SourcePixelCorrector {
 		await nextPaint();
 		if (!isCurrent())
 			return;
-		const measure = this.targetTopMeasurer(view, cm, targetLine1Based);
+		// 目标行落在整体块（原生表格 widget）里时，coordsAtPos 报的是整块位置 —— 这里改用表格
+		// DOM 里那一行的真实像素。量不出（表格还没渲出来）就退回「只等不纠」，让 anchor 之后
+		// 那次纠正兜底。
+		const block = this.targetInOpaqueBlock(view, cm, targetLine1Based)
+			? this.tableBlockStart(cm, targetLine1Based)
+			: null;
+		const measure = block
+			? () => (isCurrent() && this.state.lastTouchAt <= touchBaseline ? this.tableRowOffset(cm, block, targetLine1Based) : null)
+			: this.targetTopMeasurer(view, cm, targetLine1Based);
 		const measureBottom = this.bottomVisibleMeasurer(cm);
 		const lineHeight = cm.defaultLineHeight || 20;
 		// 两个读数共用同一把尺：半行以内算「没离开起点」。它比的是窗口起点与当前值（不是两个
@@ -447,6 +585,32 @@ export class SourcePixelCorrector {
 				stillSince = -1;
 				await nextPaint();
 				continue;
+			}
+			// 表格整体块专用：`delta` 是**目标行相对视口顶**的偏移，一旦超出两行就落错了
+			// （core 的区块插值在大表格上会偏出上千像素）。遮罩还盖着，正是纠正的时机 ——
+			// 这里不纠正，揭开后 anchorToSettledState 再修就是一次可见的跳动。
+			if (block) {
+				const misaligned = Math.abs(delta) > lineHeight * 2;
+				if (misaligned) {
+					// 强制跑一趟测量再重读：纠正基于过期高度图会越纠越偏。
+					cm.requestMeasure();
+					await nextPaint();
+					await nextPaint();
+					if (!isCurrent())
+						return;
+					const rechecked = measure();
+					if (rechecked === null)
+						return;
+					if (Math.abs(rechecked) > lineHeight * 2) {
+						cm.scrollDOM.scrollTop += rechecked;
+						anchorTop = null;
+						stillSince = -1;
+						realSince = now;
+						await nextPaint();
+						continue;
+					}
+					// 重读后已经对齐（上一次纠正生效 / 那是高度图误报）：按真几何继续跟踪。
+				}
 			}
 			if (anchorTop === null
 				|| Math.abs(delta - anchorTop) > stillLimit
@@ -601,11 +765,26 @@ export class SourcePixelCorrector {
 		const scroller = cm.scrollDOM;
 		const targetLine1Based = st.scroll;
 		const lineHeight = cm.defaultLineHeight || 20;
-		// 这次 open 自己那一下不能算「用户在滚动」：只有比这个快照更新的触摸才中止落定。
+		// 目标行落在整体块（原生表格 widget）里：coordsAtPos 报的是**整块**的位置，不能拿它
+		// 按行纠正。这条路只剩两个选择 —— 下到表格 DOM 亲自量那一行的像素（tableRowOffset），
+		// 或者什么都不做。量得出就量，量不出就交回（让 core 的插值落点留着，总比拽回块顶强）。
 		const touchBaseline = this.state.lastTouchAt;
 		const start = Date.now();
 		const deadline = start + maxMs;
-		const measureDelta = this.targetTopMeasurer(view, cm, targetLine1Based);
+		const opaque = this.targetInOpaqueBlock(view, cm, targetLine1Based);
+		let measureDelta: () => number | null;
+		if (opaque) {
+			const block = this.tableBlockStart(cm, targetLine1Based);
+			if (!block)
+				return;
+			measureDelta = () => {
+				if (!isCurrent() || this.state.lastTouchAt > touchBaseline)
+					return null;
+				return this.tableRowOffset(cm, block, targetLine1Based);
+			};
+		} else {
+			measureDelta = this.targetTopMeasurer(view, cm, targetLine1Based);
+		}
 		// 第一阶段 —— 收敛到**真实**测量上。不做高度图的粗跳：行还没渲染时，没有任何可信的
 		// 东西可依据。什么都量不到时，主动请求一趟 CM6 测量 —— 交换后过期的高度图只有跑
 		// 一趟才变真，而 CM6 不会仅仅因为我们在轮询就去排它。
@@ -701,7 +880,18 @@ export class SourcePixelCorrector {
 		const coords = cm.coordsAtPos(lineFrom);
 		if (!coords)
 			return;
-		const delta = coords.top - scroller.getBoundingClientRect().top;
+		// 目标行在整体块（原生表格 widget）里：coordsAtPos 报的是整块位置，纠正等于把视口拽回
+		// 块顶。这里改用表格 DOM 里那一行的真实像素（tableRowOffset）—— 量不出就不动。
+		let delta: number;
+		if (!lineTopReliable(cm, lineFrom, coords)) {
+			const block = this.tableBlockStart(cm, target);
+			const offset = block ? this.tableRowOffset(cm, block, target) : null;
+			if (offset === null)
+				return;
+			delta = offset;
+		} else {
+			delta = coords.top - scroller.getBoundingClientRect().top;
+		}
 		if (Math.abs(delta) > scroller.clientHeight / 2)
 			scroller.scrollTop += delta; // 精确的残余纠正
 	}

@@ -1,0 +1,207 @@
+// pixels 的「整体块几何不可信」判据：Obsidian 原生源码编辑器把一张管道表格渲染成**一个**
+// 整体 widget（DOM 里是 `table.table-editor`），CM6 对表格内部的位置答不出行级矩形 ——
+// 实测 coordsAtPos(第 10 行) 与 coordsAtPos(第 60 行) 是同一个矩形，posAtCoords 沿表格往下
+// 探也一律答同一个 pos。
+//
+// 那些读数正是用户 2026-12-05 报的现象的全部原因：揭幕后的一次性纠正拿「表格顶」当「目标行
+// 的位置」，判成偏了半屏以上，把**已经落对的**视口拽回表格顶。这组用例钉住的是：读数报整块
+// 位置时，任何纠正都不许动视口。
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { MarkdownView, WorkspaceLeaf } from 'obsidian';
+import { SourcePixelCorrector } from '@/position/restore/pixels';
+import { PositionState } from '@/position/state';
+import { DEFAULT_SETTINGS } from '@/types';
+
+// 一张 94 行表格的整体块：块顶在 220，块底在 3083（表格自己的高度）。表格里**任何** pos 都
+// 返回这个矩形 —— 真机实测的形状。
+const BLOCK_TOP = 220;
+const BLOCK_BOTTOM = 3083;
+const TABLE_FIRST_LINE_FROM = 112;
+
+function makeHarness(opts: { block?: boolean; targetTop?: number; scrollTop?: number } = {}) {
+	const { block = true, targetTop = BLOCK_TOP, scrollTop = 1562.5 } = opts;
+	const scrollDOM = document.createElement('div');
+	let currentScrollTop = scrollTop;
+	Object.defineProperty(scrollDOM, 'scrollTop', {
+		get: () => currentScrollTop,
+		set: (v: number) => {
+			currentScrollTop = v;
+		},
+		configurable: true,
+	});
+	Object.defineProperty(scrollDOM, 'clientHeight', { value: 297, configurable: true });
+	Object.defineProperty(scrollDOM, 'scrollHeight', { value: 3535, configurable: true });
+	// 容器贴在屏幕顶端：rect.top 为 0，于是 delta 就等于 coords.top。
+	scrollDOM.getBoundingClientRect = () => ({ top: 0, bottom: 297, left: 0, right: 800, width: 800, height: 297 }) as DOMRect;
+
+	// 文档：200 行，第 n 行从 (n-1)*10 起。表格从第 6 行起，所以第 50 行的 from 是 490。
+	const doc = {
+		lines: 200,
+		length: 2000,
+		line: (n: number) => ({ from: (n - 1) * 10 }),
+		toString: () => 'x'.repeat(2000),
+	};
+
+	const cm = {
+		state: { doc },
+		scrollDOM,
+		viewport: { from: 0, to: 1 << 30 },
+		// 视口顶端探到的 pos：表格第一行的 from。整体块里不管探哪里都是它。
+		posAtCoords: () => TABLE_FIRST_LINE_FROM,
+		// 整体块：任何 pos 都是同一矩形；普通行才按 pos 给各自的顶。
+		coordsAtPos: (pos: number) =>
+			block
+				? { top: BLOCK_TOP, bottom: BLOCK_BOTTOM }
+				: { top: pos === 500 ? targetTop : BLOCK_TOP, bottom: (pos === 500 ? targetTop : BLOCK_TOP) + 24 },
+		requestMeasure: () => undefined,
+		defaultLineHeight: 24,
+	};
+
+	const containerEl = document.createElement('div');
+	const leaf = { id: 'leaf-1', containerEl } as unknown as WorkspaceLeaf;
+	const view = Object.assign(new MarkdownView(undefined as never), {
+		leaf,
+		file: { path: 'a.md' },
+		getMode: () => 'source',
+		currentMode: { getScroll: () => 50 },
+		data: 'x'.repeat(2000),
+		contentEl: document.createElement('div'),
+		containerEl,
+		editor: { cm, getCursor: () => undefined },
+	}) as unknown as MarkdownView;
+	(leaf as unknown as { view: unknown }).view = view;
+
+	const state = new PositionState(DEFAULT_SETTINGS);
+	return { pixels: new SourcePixelCorrector(state), view, scrollDOM, state };
+}
+
+describe('整体块里的行级几何不可信 —— 不拽视口', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('目标行在表格 widget 里时，揭开后的一次性纠正不动视口', async () => {
+		// 视口此刻停在 1562.5（core 的 applyScroll 已经落对了）。若纠正照旧按读数算，它会把
+		// 视口拽到 220 —— 正是用户报的「一下被拽到表格最上面之上那行」。
+		const { pixels, view, scrollDOM } = makeHarness();
+		void pixels.relandDriftedScroll(view, { scroll: 50 }, () => true);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(scrollDOM.scrollTop).toBe(1562.5);
+	});
+
+	it('目标行落在普通行里时，纠正照旧生效', async () => {
+		// 同样的视口位置，但读数按 pos 给出各行自己的顶：目标行的顶在视口坐标 300 处，视口
+		// 得往下挪 300 才对得齐。
+		const { pixels, view, scrollDOM } = makeHarness({ block: false, targetTop: 300 });
+		void pixels.relandDriftedScroll(view, { scroll: 50 }, () => true);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(scrollDOM.scrollTop).toBeCloseTo(1862.5, 1);
+	});
+
+	it('目标行在整体块里时，遮罩下的落定直接交回，不白等到 deadline', async () => {
+		const { pixels, view, scrollDOM } = makeHarness();
+		const done = pixels.settleSourcePixels(view, { scroll: 50 }, () => true, 800);
+		await vi.advanceTimersByTimeAsync(0);
+		await done;
+		// 不推进时钟也能收口 —— 说明它在第一帧就交了回，而不是等满 800ms。
+		expect(scrollDOM.scrollTop).toBe(1562.5);
+	});
+});
+describe('表格 widget 里的行按 DOM 量（tableRowOffset）', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	// 一张「表格档位」的 cm：表格在文档第 6 行起（表头），前面 5 行普通行，块起点 pos 为 55。
+	// 表格 DOM 里 thead 一条 tr、tbody 若干条 tr，行高 30，表格顶落在容器坐标 tableTop。
+	function makeTableCm(opts: { bodyRows: number; tableTop: number }) {
+		const contentDOM = document.createElement('div');
+		const table = document.createElement('table');
+		table.className = 'table-editor';
+		const thead = document.createElement('thead');
+		const headerTr = document.createElement('tr');
+		headerTr.getBoundingClientRect = () => rect(opts.tableTop, 30);
+		thead.appendChild(headerTr);
+		const tbody = document.createElement('tbody');
+		const trs: HTMLElement[] = [];
+		for (let i = 0; i < opts.bodyRows; i++) {
+			const tr = document.createElement('tr');
+			tr.getBoundingClientRect = () => rect(opts.tableTop + (i + 1) * 30, 30);
+			tbody.appendChild(tr);
+			trs.push(tr);
+		}
+		table.appendChild(thead);
+		table.appendChild(tbody);
+		contentDOM.appendChild(table);
+		const scroller = document.createElement('div');
+		Object.defineProperty(scroller, 'clientHeight', { value: 297, configurable: true });
+		scroller.getBoundingClientRect = () => rect(0, 297);
+
+		const doc = {
+			lines: 200,
+			length: 2000,
+			line: (n: number) => ({ from: n === 6 ? 55 : 100 + n }),
+			lineAt: () => ({ number: 6 }),
+			toString: () => 'x',
+		};
+		const cm = {
+			state: { doc },
+			scrollDOM: scroller,
+			contentDOM,
+			viewport: { from: 0, to: 1 << 30 },
+			posAtCoords: () => 55,
+			coordsAtPos: () => ({ top: opts.tableTop, bottom: opts.tableTop + 2800 }),
+			requestMeasure: () => undefined,
+			defaultLineHeight: 30,
+			lineBlockAt: () => ({ from: 55, to: 2000 }),
+		};
+		return { cm, headerTr, trs, scroller };
+	}
+
+	function rect(top: number, height: number): DOMRect {
+		return { top, bottom: top + height, left: 0, right: 800, width: 800, height } as DOMRect;
+	}
+
+	const call = (pixels: SourcePixelCorrector, cm: unknown, block: { line: number; from: number; to: number }, target: number) =>
+		(pixels as unknown as {
+			tableRowOffset: (c: unknown, b: { line: number; from: number; to: number }, t: number) => number | null;
+		}).tableRowOffset(cm, block, target);
+
+	it('数据行的偏移按 <tr> 的真实矩形交回', () => {
+		const { cm } = makeTableCm({ bodyRows: 94, tableTop: -100 });
+		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
+		// 第 55 行 = 表内第 50 行 = 第 48 个数据行（0 基）；顶 = -100 + 49 × 30 = 1370。
+		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 55)).toBe(1370);
+	});
+
+	it('表头行与分隔行各自钉住自己的边', () => {
+		const { cm } = makeTableCm({ bodyRows: 94, tableTop: 200 });
+		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
+		// 第 6 行是表头。注意这里的行号是**1 基**，k = 6 - 6 + 1 = 1 → 表头，钉表格顶 200。
+		// 而「第 6 行」在这个 mock 的 line() 里 pos 是 55（见 makeTableCm 的 doc.line）。
+		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 5)).toBe(200);
+		// 表格内第 2 行是 `|---|` 分隔行，没有自己的元素 → 钉表头下沿（200 + 30）。
+		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 6)).toBe(230);
+	});
+
+	it('表格还没渲染出来（DOM 里没有 table）时交回 null', () => {
+		const { cm } = makeTableCm({ bodyRows: 94, tableTop: 0 });
+		(cm as unknown as { contentDOM: HTMLElement }).contentDOM = document.createElement('div');
+		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
+		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 55)).toBeNull();
+	});
+
+	it('块的起点与 DOM 里那张表对不上时交回 null', () => {
+		const { cm } = makeTableCm({ bodyRows: 94, tableTop: 0 });
+		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
+		// 块起点 pos 是 55，但文档里第 6 行的 pos 也是 55；换成不同块起点行对不上。
+		expect(call(pixels, cm, { line: 40, from: 9000, to: 10000 }, 55)).toBeNull();
+	});
+});
