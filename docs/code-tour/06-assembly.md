@@ -97,9 +97,12 @@ markdown 走上面那条老路；别的视图走 [`goToViewEdge`](/src/position/
 光标只有在 [`editorForView`](/src/shared/leaf.ts#L90) 能证明「这个编辑器属于这个视图」时才动
 （`workspace.activeEditor` 那条通道），证不出来就只滚。
 
-**交给 `Tasks` 的 promise 必须 settle**（`main.ts` 的 quit）：core 是 `Promise.all` 之后才关窗口，
-一个 reject 就卡在「Saving…」退不出去。`storePositionData()` 整包 try/catch，只 log 不抛。
-三个 localStorage store 是同步写，早于文件写完成，所以退出被掐断也保得住 per-tab 快照。
+**退出时不许往 `Tasks` 上挂东西**（`main.ts` 的 quit）：core 在退出广播里等 Tasks 上的每一项，
+而挂上去就会让 app 的收尾走进慢路径 —— 实测挂一个已 resolve 的空 promise 也卡「Saving…」
+3～4 秒，与写入本身无关。所以退出时是发后不管的一次 `storePositionData()`，丢掉上次周期
+落盘以来的位置（用户已确认可接受）。三个 localStorage store 是同步写，早于文件写完成，
+退出被掐断也保得住 per-tab 快照。`storePositionData()` 仍整包 try/catch：5 秒周期落盘没人
+await 它。
 
 ## 怎么验证它没坏
 
@@ -108,4 +111,4 @@ markdown 走上面那条老路；别的视图走 [`goToViewEdge`](/src/position/
 - `npx vitest run tests/settings-hotkeys-row.test.ts`（设置页那行「热键」）
 - 手工验：改一个 `recentFiles*` 设置（如路径显示方式），**已经打开**的面板应当立刻变；
   改「排除文件夹」，则只有重开笔记后才生效（这是 diff 表决定的）。
-- 手工验退出：滚到长笔记中间 → 立刻退出 app → 重开，位置应在（走了 Tasks 那条路）。
+- 手工验退出：滚到长笔记中间 → 立刻退出 app → 重开，位置应在（多数时候是 5 秒周期那次落盘写的；退出时那次写盘发后不管，赶不上也能接受），并且「Saving…」不再卡住。

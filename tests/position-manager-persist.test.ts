@@ -1,8 +1,10 @@
-// main.ts 那个 'quit' 处理程序背后的契约。Obsidian 退出前会等交给 Tasks 的那些 promise，
-// 所以 storePositionData() 必须把那次写库交回去，而不是随手扔掉。这里钉住三件成立的
-// 事：三个 localStorage store 是同步写下的、甚至在文件写入开始之前；返回的 promise 在
-// 文件写入完成之前不落定；而即使写入失败它也会落定 —— 一个 reject 会让 app 卡在
-// 「Saving...」。
+// storePositionData() 的契约。它在两处被调用：5s 周期落盘（没人 await，所以必须自己
+// 兜住异常），以及退出时的 'quit' 处理程序（那里是发后不管，**不交给 Tasks**：实测只要
+// 往 Tasks 上挂东西，app 的收尾就会卡 "Saving..." 3～4 秒，与写入本身无关）。
+//
+// 这里钉住三件成立的事：三个 localStorage store 是同步写下的、甚至在文件写入开始之前；
+// 返回的 promise 在文件写入完成之前不落定；而即使写入失败它也会落定 —— 周期落盘的调用方
+// 不 await，没人 catch 的异常会打到控制台。
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { App } from 'obsidian';
@@ -93,8 +95,7 @@ describe('PositionManager.storePositionData', () => {
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		h.database.writeDb.mockRejectedValueOnce(new Error('disk full'));
 
-		// 一次退出把这个 promise 交给 Tasks，而 Obsidian 会在关窗之前用 Promise.all 等它们
-		// 每一个。
+		// 周期落盘没人 await 这个 promise，所以失败必须被它自己吞掉、变成 resolve。
 		await expect(h.manager.storePositionData()).resolves.toBeUndefined();
 		expect(logged).toHaveBeenCalled();
 		logged.mockRestore();

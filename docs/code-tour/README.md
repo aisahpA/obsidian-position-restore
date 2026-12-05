@@ -120,4 +120,4 @@ src/
 2. **移动端 scroll 事件会丢**，所以任何路径都不许用缓存值代替实时读取。
 3. **切模式（含阅读模式）后不许直接写 `scrollTop`**，要走 `syncViewScroll` 那扇门。
 4. **重画列表的成本几乎全在 DOM**，所以只做「少画几次」，不要加 memo / 脏标记 / 合并重画。
-5. **交给 app `Tasks` 的 promise 必须 settle** —— 一个 reject 就卡在「Saving…」退不出去。
+5. **退出时不许往 app `Tasks` 上挂东西** —— 挂了就卡「Saving…」3～4 秒（实测连空 promise 也一样）；退出时的写盘是发后不管。

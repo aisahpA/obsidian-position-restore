@@ -174,13 +174,13 @@ export class PositionManager {
 		});
 	}
 
-	// 每一个持久化点（退出、周期性 flush）都走这里。下面三个 store 同步写
+	// 每一个持久化点（周期性 flush、退出）都走这里。下面三个 store 同步写
 	// localStorage；只有 db 文件是异步的，所以这个 promise 就是「是不是全都到磁盘了」的
-	// 完整答案 —— 也正是它让退出处理器能交给 Obsidian 一个可等待的东西（见 main.ts 的 'quit'）。
+	// 完整答案。
 	//
-	// **写入失败时它也会 settle**，而这就是那个 catch 的意义：Obsidian 会在关窗之前，把交给
-	// Tasks 的每个 promise 用 Promise.all 等完，所以这里一个 reject 就会让 app 卡在它那个
-	// 「正在保存…」对话框上，把读者扣在它反正也保存不了的位置上。失败仍会报告，进日志。
+	// **写入失败时它也会 settle**，而这就是那个 catch 的意义：5s 周期 flush 的调用方
+	// 不 await，没人 catch 的异常会打到控制台，所以这里自己兜住。退出时这条 promise
+	// **不交给 Obsidian 的 Tasks** —— 见 main.ts 的 'quit'（挂了就卡 "Saving..."）。
 	async storePositionData(): Promise<void> {
 		try {
 			// 关掉一个 leaf 不触发任何专门的事件，所以死掉的记录会一直活到下一次

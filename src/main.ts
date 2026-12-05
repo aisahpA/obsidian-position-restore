@@ -1,4 +1,4 @@
-import { Platform, Plugin, type Tasks } from 'obsidian';
+import { Platform, Plugin } from 'obsidian';
 import { SettingTab } from './settings/tab';
 import { PluginSettings, SAFE_DB_FLUSH_INTERVAL, VIEW_STATE_POLL_MS, DEFAULT_SETTINGS } from './types';
 import { CursorPositionDatabase } from './position/storage/database';
@@ -172,15 +172,19 @@ export default class PositionRestorePlugin extends Plugin {
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.manager.renameFile(file, oldPath)));
 		this.registerEvent(this.app.vault.on('delete', (file) => this.manager.deleteFile(file)));
 		this.registerEvent(this.app.vault.on('create', (file) => this.manager.fileCreated(file)));
-		// 关窗前把库写下去。app 退出时会等完 Tasks 上挂的每一个 promise：挂在这里，写库才不会
-		// 发后不管、跟关窗抢时间，否则上次周期落盘以来记下的东西全丢（三个内存 store 平时是同步
-		// 写的，这里补的是落到库文件这一下）。
+		// 关窗前补一次库文件写盘，但**不交给 Tasks**。app 在退出广播里等 Tasks 上挂的每一个
+		// promise，而我们这条监听器在广播里排第一个（模块加载顺序），于是只要启用本插件，
+		// app 的收尾就被拖进那条慢路径 —— 实测挂一个已 resolve 的空 promise 也照样卡
+		// "Saving..." 3～4 秒，与写入本身（测得每步 0.x ms）无关。所以这次写盘是**发后不管**：
+		// 没写完就被结束进程，丢掉的是上次周期落盘以来的位置（用户已确认可以接受）；
+		// 留下半截文件的代价由启动时的 finishInterruptedWrite 兜底，不会读出坏库。
 		//
-		// 挂上去的 promise **必须 settle**，不能 reject 出去：app 等的是一个 Promise.all，只要有
-		// 一个不落地，它就一直卡在 "Saving..." 那个对话框上。所以写失败也要变成 resolve ——
-		// 见 storePositionData 里的整包 try/catch。
-		this.registerEvent(this.app.workspace.on('quit', (tasks: Tasks) => {
-			tasks.addPromise(this.manager.storePositionData());
+		// 三个内存 store（位置、导航历史、最近文件）本来就在 storePositionData 里同步写
+		// localStorage，那部分不受影响 —— 退出前最后几秒里改过的那几个键也照旧落地。
+		//
+		// 手机端没有可靠的退出时机，退出前的这份补写等不到，靠 5s 一轮的周期落盘兜底。
+		this.registerEvent(this.app.workspace.on('quit', () => {
+			void this.manager.storePositionData();
 		}));
 	}
 

@@ -43,7 +43,7 @@ CursorPositionDatabase ──► disk-format.ts（把整份库编码成 JSON）
         ▼
 position-restore-data.json（默认在插件目录内）
         ▼
-每 5 秒 flush（[`registerDbFlush()`](/src/main.ts#L210)）：先 mergeExternalChanges 再 storePositionData；退出时交给 app 的 Tasks
+每 5 秒 flush（[`registerDbFlush()`](/src/main.ts#L214)）：先 mergeExternalChanges 再 storePositionData；退出时再补一次，但发后不管（不挂 Tasks，否则卡「Saving…」）
 ```
 
 默认落盘是「写暂存 → 删正式文件 → rename 就位」三步（[`writeFileAtomically`](/src/position/storage/atomic-file.ts#L35)），正式文件要么是旧的整份、要么是新的整份，不会出现半截；刻意不留「上一版」，既然坏文件归零重来，那份退路已经没有读者。真正写盘之前 [`writeDbFile`](/src/position/storage/database.ts#L606) 还会先 [`parseDb`](/src/position/storage/disk-format.ts#L117) 自检一遍，写出去的东西必须能按同一套规则读回来。暂存目录建不出来或跨目录 rename 不成立时，退回整份直写一次（截断风险回来，但总比一条都存不下去好）。
@@ -52,7 +52,7 @@ position-restore-data.json（默认在插件目录内）
 
 为什么要两层：**同一篇笔记开在两个标签页，是两个位置**。按文件的记录才是要跟设备走的那个；按标签页的覆盖层只在本机，而且只持久化真正的分歧（与文件记录不一样的那些 leaf 记录），稳态下一个文件只开一个标签页时根本不写 localStorage。
 
-5 秒心跳（[`registerDbFlush()`](/src/main.ts#L210)）每个 tick 固定先 [`mergeExternalChanges`](/src/position/storage/database.ts#L500) 再 [`storePositionData`](/src/position/manager.ts#L184)：同步工具会在我们脚下把库文件整个换掉，不先合并，整份写入就会把外来记录冲掉。合并不能等落盘时顺带做，因为库没脏的时候压根走不到写入，而一个只读会话可以无限期保持干净，外来记录就得干等着。mtime 没变时这次检查只是一次 `stat()`。
+5 秒心跳（[`registerDbFlush()`](/src/main.ts#L214)）每个 tick 固定先 [`mergeExternalChanges`](/src/position/storage/database.ts#L500) 再 [`storePositionData`](/src/position/manager.ts#L184)：同步工具会在我们脚下把库文件整个换掉，不先合并，整份写入就会把外来记录冲掉。合并不能等落盘时顺带做，因为库没脏的时候压根走不到写入，而一个只读会话可以无限期保持干净，外来记录就得干等着。mtime 没变时这次检查只是一次 `stat()`。
 
 ## 有哪些坑
 
@@ -90,7 +90,7 @@ position-restore-data.json（默认在插件目录内）
 
 **删除不能当场执行**（[`DELETE_PRUNE_GRACE_MS`](/src/position/path-bookkeeping.ts#L22)）：同一个 `delete` 事件既表示用户真删，也表示同步插件「删掉再改名覆盖」的前半步。所以排期 10 秒后由 vault 仲裁；rename 或 create 一到就取消排期。启动时只扫导航 store，**不动位置记录**（[`sweepMissingHistory`](/src/position/path-bookkeeping.ts#L91)），db 是同步文件，本设备还没物化的文件不能抹掉别的设备还要用的位置。
 
-**不要在切后台 / 页面隐藏时主动写盘**：那一瞬移动端 WebView 最可能被冻住，没人能 await，写到一半就是半截文件。5 秒心跳 + 退出 `Tasks` 已经够（`visibilitychange` / `pagehide` 那条已删）。
+**不要在切后台 / 页面隐藏时主动写盘**：那一瞬移动端 WebView 最可能被冻住，没人能 await，写到一半就是半截文件。5 秒心跳已经够，退出时那次补写是发后不管（`visibilitychange` / `pagehide` 那条已删）。
 
 ## 怎么验证它没坏
 
