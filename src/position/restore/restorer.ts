@@ -5,6 +5,13 @@ import { getScroller, nextPaint } from '@/shared/wait';
 import { isPopoverLeaf } from '@/shared/leaf';
 import { PositionState } from '@/position/state';
 import { RestoreModes } from './modes';
+import type { ScreenNote } from './pixels';
+
+// 恢复只需要 patcher 的这一个能力：交出「这次 open 之前屏幕上那篇」。窄接口是为了让
+// tests 不必造一整个 patcher。
+export interface ScreenNoteSource {
+	takeScreenNote(leaf: WorkspaceLeaf): ScreenNote | undefined;
+}
 
 // 在 open 之后恢复保存的位置。各模式的策略（masked / 不遮的阅读落点 / 注入源码，
 // 以及共享锚点）住在 ./modes，源码模式的像素纠正住在 ./pixels，纯粹的 view<->state 辅助
@@ -16,12 +23,23 @@ export class Restorer {
 	private state: PositionState;
 	private store: PositionStore;
 	private modes: RestoreModes;
+	private patcher: ScreenNoteSource | undefined;
 
-	constructor(app: App, settings: PluginSettings, store: PositionStore, state: PositionState) {
+	// `patcher` 只交给这里一件事：每次 open 开头记下的「屏幕上那篇是谁」（takeScreenNote），
+	// 恢复时把它消费掉，免得留给下一次 open 用错（见 restoreOpen）。没有它时（测试里常见）
+	// 恢复照旧走，只是那一份记录没人清理。
+	constructor(
+		app: App,
+		settings: PluginSettings,
+		store: PositionStore,
+		state: PositionState,
+		patcher?: ScreenNoteSource,
+	) {
 		this.app = app;
 		this.settings = settings;
 		this.store = store;
 		this.state = state;
+		this.patcher = patcher;
 		this.modes = new RestoreModes(this.state);
 	}
 
@@ -188,6 +206,9 @@ export class Restorer {
 		// 那次注入的 open 被交给的落点，与它的标记一起消费（之后重复的 file-open
 		// 读不到标记，所以它也不该读到落点）。
 		const injectedSt = injected ? this.state.injectedLeafStates.get(leafId) : undefined;
+		// 用掉「这次 open 之前屏幕上那篇」那份记录（patcher 每次 open 都会留一份，这里消费掉，
+		// 免得留给下一次 open 用错）。落位的保护在 modes/settleShortCover 里，不靠它。
+		this.patcher?.takeScreenNote(view.leaf);
 		if (injected)
 			this.state.injectedLeafStates.delete(leafId);
 

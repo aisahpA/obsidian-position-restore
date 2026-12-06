@@ -498,6 +498,9 @@ function makeSamplerHarness(settings: Partial<PluginSettings> = {}) {
 			lineCount: () => 200,
 			getCursor: () => ({ ...cursor }),
 			somethingSelected: () => false,
+			// flushOnLeave 只认「读者动过视口」的离开；这里钉一个开场位置，让 st.scroll 与它不同
+			// 就等于读者动过。
+			cm: { scrollDOM: { scrollTop: 0 } },
 		},
 		getViewType: () => 'markdown',
 	});

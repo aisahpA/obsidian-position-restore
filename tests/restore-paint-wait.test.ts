@@ -80,7 +80,7 @@ function makePreviewView(leafId = 'leaf-1') {
 }
 
 describe('waitForRestorePainted 的等待语义', () => {
-	it('没落定就一直重贴，撑满整个预算才收手', async () => {
+	it('没落定就补一次，撑满整个预算才收手', async () => {
 		const p = makePreviewView();
 		p.report(0); // 渲染器说「还在顶部」
 
@@ -88,8 +88,8 @@ describe('waitForRestorePainted 的等待语义', () => {
 		await waitForRestorePainted(p.view, { scroll: 10 }, () => true, 200);
 
 		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(180);
-		expect(p.applies.length).toBeGreaterThan(1);
-		expect(p.applies.every((scroll) => scroll === 10)).toBe(true);
+		// 补一次就够：每帧重贴会被编辑器当成一次新滚动，落点反而被自己推低。
+		expect(p.applies).toEqual([10]);
 	});
 
 	it('已经在目标上就提前收手，一次都不重贴', async () => {
@@ -110,9 +110,9 @@ describe('waitForRestorePainted 的等待语义', () => {
 		const startedAt = Date.now();
 		await waitForRestorePainted(p.view, { scroll: 10 }, () => true, 200);
 
-		// 既没有提前退出（那不是「已落定」），也一直在重贴。
+		// 既没有提前退出（那不是「已落定」），也不会因为读不到就乱推。
 		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(180);
-		expect(p.applies.length).toBeGreaterThan(1);
+		expect(p.applies).toEqual([]);
 	});
 });
 

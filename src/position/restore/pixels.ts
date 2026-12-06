@@ -1,4 +1,4 @@
-import { MarkdownView } from 'obsidian';
+import { MarkdownView, Platform } from 'obsidian';
 import { EphemeralState } from '@/types';
 import { applyEphemeralState, readEphemeralState } from '@/position/capture/ephemeral';
 import { delay, hasPreviewScrolled, nextPaint } from '@/shared/wait';
@@ -103,6 +103,19 @@ export const SOURCE_COVER_MAX_MS = 1000;
 // 可能只有半次。所以 settleShortCover 实际用的是 max(它, 2 × 最近一次观察到的帧间隔)，让
 // 这个窗口跟着设备的真实节奏走（桌面上恒等于它，行为一字不变）。
 const SOURCE_COVER_STABLE_MS = 32;
+
+// 移动端短盖的**放宽出口**：**目标行落在表格块里**时，第一次量到真几何就算「可以揭了」，
+// 不再等静默窗口。
+//
+// 2026-12-06 在 Android 上实测：遮罩那段空白约 500~650ms，而其中「真几何到位」只要 18~200ms；
+// 剩下全花在**等浏览器给下一帧**（rAF 被打开笔记的解析 / 重绘往后推，单帧一百多毫秒）。每多
+// 等一帧就是读者多盯一片空白，而慢设备上帧本身就不稳 —— 静默窗口攒出来的「确实不动」在这个
+// 前提下换不回等价的准确度。
+//
+// ⚠️ 只给表格块用。普通文本第一版曾对所有文件放行，结果**其他文件跳闪变多**（2026-12-06
+// 实测）：文本的落点要靠测量收敛，静默窗口正是给它留的那段时间。表格不同 —— 它有 DOM 上
+// 按 `<tr>` 的直接量法，第一次读数就准。
+const SOURCE_COVER_MOBILE_FIRST_MEASURE = true;
 
 // 短盖下等编辑器实例出现的上限。视图已经握住了这篇笔记的内容、编辑器却还没挂上（视图刚构造完
 // / 刚刚重建）是**真实存在**的一小段：此刻正是最该盖住的时候，绝不能当成「没有什么可量的」
@@ -271,6 +284,11 @@ export class SourcePixelCorrector {
 		return typeof view.data === 'string' && view.data.length > 0 && view.data !== from.data;
 	}
 
+	// 滚动容器此刻的 scrollTop；摸不到容器时 undefined。
+	scrollTopOf(view: unknown): number | undefined {
+		return this.cmOf(view as MarkdownView)?.scrollDOM?.scrollTop;
+	}
+
 	// 受守卫的测量：保存那一行相对滚动容器顶部的像素偏移，落定与揭开前的静默保持共用。三道
 	// 闸门，每一道都堵住一条「垃圾测量」的路径：
 	//  1. **先确认文档身份**：同 leaf 切换时，文档会在几百 ms 里仍握着上一个文件，量它会
@@ -413,6 +431,11 @@ export class SourcePixelCorrector {
 		const blockAt = (cm as unknown as { lineBlockAt?: (pos: number) => { from: number } | null }).lineBlockAt;
 		if (typeof at !== 'function' || typeof blockAt !== 'function')
 			return null;
+		// 编辑器里可能根本不是这篇（换文档途中是空的 1 行文档，或是上一篇）：line() 越界会抛
+		// RangeError，而那会把整条恢复打挂（2026-12-06 实测 "Invalid line number 63 in
+		// 1-line document"）。行号超出去 ⇒ 这里没有表格可量，交回 null。
+		if (targetLine1Based + 1 > cm.state.doc.lines)
+			return null;
 		const block = blockAt.call(cm, cm.state.doc.line(targetLine1Based + 1).from);
 		if (!block)
 			return null;
@@ -509,6 +532,7 @@ export class SourcePixelCorrector {
 		isCurrent: () => boolean,
 		touchBaseline: number,
 		deadline: number,
+		openedFrom?: ScreenNote,
 	) {
 		let cm = this.cmOf(view);
 		if (!cm) {
@@ -530,6 +554,10 @@ export class SourcePixelCorrector {
 		await nextPaint();
 		if (!isCurrent())
 			return;
+		// 编辑器里还是**上一篇**：位置一个都不能算，遮罩也别揭。遮罩表项那道判据只在注入 open
+		// 一路武装，在普通点文件的那条路上恒真，挡不住这一段。
+		if (openedFrom && !this.noteArrived(view, openedFrom))
+			return;
 		// 目标行落在整体块（原生表格 widget）里时，coordsAtPos 报的是整块位置 —— 这里改用表格
 		// DOM 里那一行的真实像素。量不出（表格还没渲出来）就退回「只等不纠」，让 anchor 之后
 		// 那次纠正兜底。
@@ -539,9 +567,15 @@ export class SourcePixelCorrector {
 			: null;
 		const lineMeasure = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, touchBaseline);
 		// 表格块先量一次定去留：量不出这一行就不是表格块，整条循环走按行纠正。
-		const measure = tableMeasure && tableMeasure() !== null ? tableMeasure : lineMeasure;
+		const usingTable = tableMeasure !== null && tableMeasure() !== null;
+		const measure = usingTable ? tableMeasure : lineMeasure;
 		const measureBottom = this.bottomVisibleMeasurer(cm);
 		const lineHeight = cm.defaultLineHeight || 20;
+		// 对齐容差：普通行走 coordsAtPos，读数带着高度图估算的噪声，留两行；表格走的是 DOM
+		// 里 `<tr>` 的真实像素，没有估算误差，半行（12px）就是实实在在的没对齐 —— 放过去会
+		// 让每一次落位都偏低半行，切走时写进库（67.48 → 67），下一轮更低，累积成「每次切回
+		// 都往上挪一行」（2026-12-06 实测 delta=-526 纠完仍差 0.52 行，正卡在两行门槛之内）。
+		const misalignedLimit = usingTable ? lineHeight / 2 : lineHeight * 2;
 		// 两个读数共用同一把尺：半行以内算「没离开起点」。它比的是窗口起点与当前值（不是两个
 		// 相邻样本之间），所以容差只吃掉舍入噪声 —— 累积位移一律算「还在动」。
 		const stillLimit = lineHeight / 2;
@@ -570,6 +604,9 @@ export class SourcePixelCorrector {
 			sampledAt = now;
 			if (realSince < 0)
 				realSince = now;
+			// 移动端 + 表格块：第一次量到真几何就放行（见 SOURCE_COVER_MOBILE_FIRST_MEASURE）。
+			if (SOURCE_COVER_MOBILE_FIRST_MEASURE && Platform.isMobileApp && usingTable)
+				return;
 			const bottom = measureBottom();
 			if (bottom === null) {
 				// 眼前那条带子量不到（视口里一条行都还没渲染出来）：没有可信的读数就不揭，
@@ -580,17 +617,18 @@ export class SourcePixelCorrector {
 				await nextPaint();
 				continue;
 			}
-			// 遮罩盖着时**自己纠一次**：`delta` 是目标行相对视口顶的偏移，超过两行就是落错了
+			// 遮罩盖着时**自己纠一次**：`delta` 是目标行相对视口顶的偏移，超过容差就是落错了
 			// （表格整体块里 core 的区块插值会偏出上千像素；普通行也会落错，比如 core 先把
 			// 视口停在光标那一行，保存的落点再往下几百像素）。以前这里只等不纠，纠正交给揭示
 			// 后的 anchorToSettledState —— 短盖揭得快的时候，读者正好看见那一次跳动（2026-12-06
 			// 实测：40 行的笔记先显示第 5 行，遮罩揭开后跳到第 23 行）。遮罩存在的意义就是把
 			// 这种纠正藏起来，所以在这里做完，再做一次重读校验。
 			{
-				const misaligned = Math.abs(delta) > lineHeight * 2;
-				// 最多纠两次：正常一两次就到位；读数不随 scrollTop 变化的场合（高度图还没
-				// 换成真值）再纠也是同一个数，多纠只会把视口推得越来越远。
-				if (misaligned && corrections < 2) {
+				const misaligned = Math.abs(delta) > misalignedLimit;
+				// 次数上限：读数不随 scrollTop 变化的场合（高度图还没换成真值）再纠也是同一个数，
+				// 多纠只会把视口推得越来越远。表格多给几次，理由见下面取整那一段。
+				const maxCorrections = usingTable ? 4 : 2;
+				if (misaligned && corrections < maxCorrections) {
 					corrections++;
 					// 强制跑一趟测量再重读：纠正基于过期高度图会越纠越偏。
 					cm.requestMeasure();
@@ -601,8 +639,11 @@ export class SourcePixelCorrector {
 					const rechecked = measure();
 					if (rechecked === null)
 						return;
-					if (Math.abs(rechecked) > lineHeight * 2) {
-						cm.scrollDOM.scrollTop += rechecked;
+					if (Math.abs(rechecked) > misalignedLimit) {
+						// scrollTop 只接受整像素：直接加浮点数会被浏览器截断，每次丢掉零点几像素，
+						// 而表格的残差又偏偏是稳定的 0.5 行 —— 截断方向恒定，于是越切越偏。这里
+						// 取整再走，并且**朝目标那一侧取整**（ceil），保证这一次不会走过头。
+						cm.scrollDOM.scrollTop += Math.sign(rechecked) * Math.ceil(Math.abs(rechecked));
 						anchorTop = null;
 						stillSince = -1;
 						realSince = now;

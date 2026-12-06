@@ -78,9 +78,9 @@ export class PositionManager {
 			openView: (entry, target) => this.stack.openViewPlace(entry, target),
 		});
 		this.store = new PositionStore(app, database);
-		this.restorer = new Restorer(app, settings, this.store, this.state);
 		this.sampler = new Sampler(app, this.store, settings, this.state, this.funnel);
 		this.patcher = new OpenPatcher(app, settings, this.store, this.state, this.funnel, this.sampler);
+		this.restorer = new Restorer(app, settings, this.store, this.state, this.patcher);
 		this.explorerPreview = new ExplorerPreviewFocus(app, database, settings);
 		this.backgroundSettler = new BackgroundSettler(app, this.store, this.state);
 		this.bookkeeper = new PathBookkeeper(app, this.store, [this.stack, this.places], this.state);

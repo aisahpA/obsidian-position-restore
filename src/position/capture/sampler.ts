@@ -213,6 +213,16 @@ export class Sampler {
 		if (embedBoundary && view.containerEl.contains(embedBoundary))
 			return;
 
+		// ……再拒收「open 自己涂出来的那一下」：core 换文件时会写一次 scrollTop，它借的是读者
+		// 刚点文件那一下的输入，会骗过上面那道 intent 门。视图此刻还停在 open 落下的位置，
+		// 说明这次滚动不是从读者那里来的（见 openedAtOf）。
+		if (view instanceof MarkdownView && (view.editor as { cm?: { scrollDOM?: { scrollTop?: number } } })?.cm?.scrollDOM?.scrollTop !== undefined) {
+			const top = (view.editor as unknown as { cm: { scrollDOM: { scrollTop: number } } }).cm.scrollDOM.scrollTop;
+			const openedAt = this.openedAtOf(view);
+			if (openedAt !== null && Math.abs(top - openedAt) <= 1)
+				return;
+		}
+
 		// ……再记录。被排除的 path（以及文本视图里低于 minLinesToRecord 的文件）永不记录；
 		// 该 path 的每一条记录都被丢掉 —— 两层都丢 —— 免得后来的有效状态跟一条已丢的记录去重。
 		const filePath = view.file.path;
@@ -278,9 +288,29 @@ export class Sampler {
 	flushOnLeave(view: MarkdownView, filePath: string, st: EphemeralState): void {
 		if (this.state.isRestoringFile())
 			return;
+		// 与 open 落下来的位置一样，就说明读者没动过视口，写进去的只会是 core 的选择
+		// （见 openedAtOf）。
+		const openedAt = this.openedAtOf(view);
+		if (st.scroll !== undefined && openedAt !== null && st.scroll === openedAt)
+			return;
 		if (this.exclusions.shouldSkipRecording(view))
 			return;
 		this.store.write(this.state.leafId(view.leaf), filePath, st);
+	}
+
+	// 这个视图"是"被这次 open 落到的那个 scrollTop —— 记在 leaf 的 transient 上（patcher 的
+	// setViewState 包装器每次 open 先写）。读不到时返回 null（无从判断，放行）。
+	//
+	// 为什么要有它：`hasUserIntent` 只回答"最近两秒有没有过输入"，而**点文件那一下点击本身
+	// 就是一次输入** —— core 换文件时甩出的程序化滚动于是被当成读者的滚动。2026-12-06 实测：
+	// 同一篇表格笔记切来切去，每次都是从上一篇的位置往下挪一行，记录也跟着一行行往下掉。
+	// 两个写者各自需要一个"这不是读者干的"证据：
+	//  · flushOnLeave：走那一刻 core 已经把 scrollTop 涂成了新文稿的位置，若它与 open 落下的
+	//    一致，说明读者什么也没动，写进去的只会是 core 的选择；
+	//  · onScrollCapture：那道 scroll 事件不是"从别处滚来的"，而是 open 本身涂出来的。
+	private openedAtOf(view: MarkdownView): number | null {
+		const holder = view.leaf as unknown as { __prOpenScroll?: number };
+		return typeof holder.__prOpenScroll === 'number' ? holder.__prOpenScroll : null;
 	}
 
 	// 采集每个窗格的滚动，那是轮询看不到的。挂在 workspace 根上、捕获阶段，好把任何嵌套滚动容器

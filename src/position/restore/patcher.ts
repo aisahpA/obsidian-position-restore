@@ -79,9 +79,34 @@ export class OpenPatcher {
 		// core 传的 `this`（那个 leaf）才能保住。
 		const injectOnOpen = (leaf: WorkspaceLeaf, viewState: OpenViewState, eState?: OpenEphemeralState) =>
 			this.injectEphemeralStateOnOpen(leaf, viewState, eState);
+		// 记下这个 leaf 在被这次 open 换掉之前屏幕上是什么。存进 leaf 的 transient 而不是
+		// 本插件的表里：跟着 leaf 走，关掉就自动没了，不必再挂一份清理。
+		const recordOpenFrom = (leaf: WorkspaceLeaf) => {
+			const holder = leaf as unknown as { __prOpenFrom?: ScreenNote };
+			if (holder.__prOpenFrom && holder.__prOpenFrom.view === leaf.view)
+				return;
+			holder.__prOpenFrom = {
+				view: leaf.view as MarkdownView,
+				doc: (leaf.view as { editor?: { cm?: { state?: { doc?: object } } } }).editor?.cm?.state?.doc,
+				data: (leaf.view as { data?: unknown }).data,
+			};
+		};
+		// core 在这次 open 里把 scrollTop 写成的值 —— 采集要拿它判断「这一次滚动是不是 open 自己
+		// 涂的」（见 sampler.openedAtOf）。每次 open 覆盖一次：上一次的旧值留着会让读者回到同一
+		// 位置的那次滚动被当成 open 涂的而漏记。
+		const recordOpenScroll = (leaf: WorkspaceLeaf) => {
+			const holder = leaf as unknown as { __prOpenScroll?: number };
+			const cm = (leaf.view as { editor?: { cm?: { scrollDOM?: { scrollTop?: number } } } }).editor?.cm;
+			holder.__prOpenScroll = cm?.scrollDOM ? cm.scrollDOM.scrollTop : undefined;
+		};
 		leafProto.setViewState = function (this: WorkspaceLeaf, viewState: OpenViewState, eState?: OpenEphemeralState) {
+			// 在**任何**一次 open 之前记下这个 leaf 屏幕上是谁 —— 不只是注入那条路。普通切文件
+			// （点文件、跳转）不走注入，而遮罩武装、内容比对那两处都要问这个问题。
+			recordOpenFrom(this);
 			eState = injectOnOpen(this, viewState, eState);
-			return originalSetViewState.call(this, viewState, eState);
+			const result = originalSetViewState.call(this, viewState, eState);
+			recordOpenScroll(this);
+			return result;
 		};
 		registerCleanup(() => {
 			leafProto.setViewState = originalSetViewState;
@@ -427,7 +452,10 @@ export class OpenPatcher {
 	// contentShown），而全新 leaf 那一刻视图还没建出来、只能交回恒真 —— 照它算，起点就落在
 	// 「涂上容器背景」那一刻，读盘与列表收起动画于是白吃掉短盖的预算。
 	private contentSwapGate(leaf: WorkspaceLeaf, filePath: string): (() => boolean) | undefined {
-		const from = this.screenNote(leaf, filePath);
+		// 归 contentSwapGate 的那一刻屏幕上是谁：takeScreenNote 是读即删的，而武装遮罩与
+		// 恢复那一路都要问这个问题，谁先问谁拿到。这里不删，留着给恢复（它自己也会删）。
+		const from = (leaf as unknown as { __prOpenFrom?: ScreenNote }).__prOpenFrom
+			?? this.screenNoteNow(leaf, filePath);
 		if (from === undefined)
 			return undefined;
 		const isTarget = this.expectedContent(leaf, filePath);
@@ -479,11 +507,24 @@ export class OpenPatcher {
 	// 是 getter，视图刚建/刚重建时确实是 undefined）：那是 2026-10-09 晚上手机上「还是一样的」
 	// 的入口 —— 闸门被直接打开，遮罩立刻盖上、整条流水线跑在上一篇上。读不到编辑器时照样
 	// 返回一份身份，只是 `doc` 缺席 —— 判据会退到 `view.data`（见 pixels.noteArrived）。
-	private screenNote(leaf: WorkspaceLeaf, filePath: string): ScreenNote | undefined {
+	// 此刻屏幕上那篇的身份 —— 只在没有记下的那份时用。setViewState 包装器每次 open 都会记
+	// 一份（见 recordOpenFrom），所以正常路径走不到这里；留它是为了不依赖「包装器跑在注入
+	// 之前」这个顺序（`__prOpenFrom` 缺席就直接放弃闸门，等于把这片保护整个关掉）。
+	private screenNoteNow(leaf: WorkspaceLeaf, filePath: string): ScreenNote | undefined {
 		const view = leaf.view;
 		if (!(view instanceof MarkdownView) || view.file?.path === filePath)
 			return undefined;
 		return { view, doc: this.pixels.docIdentity(view), data: view.data };
+	}
+
+	// 这个 leaf 在被**这次** open 换掉之前屏幕上是什么（setViewState 包装器每次 open 记一份）。
+	// 读不到（视图是空的、或记的那次已经用掉了）返回 undefined —— 调用方据此跳过等待。
+	// 用掉即删：它只对紧随其后的那一次 file-open 有意义。
+	takeScreenNote(leaf: WorkspaceLeaf): ScreenNote | undefined {
+		const holder = leaf as unknown as { __prOpenFrom?: ScreenNote };
+		const note = holder.__prOpenFrom;
+		holder.__prOpenFrom = undefined;
+		return note;
 	}
 
 	// 显式的 mode 通常不在这次 open 的视图状态里 —— 它只在切换视图模式时

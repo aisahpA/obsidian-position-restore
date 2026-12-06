@@ -135,6 +135,7 @@ export async function waitForRestorePainted(
 ) {
 	const deadline = Date.now() + maxMs;
 	let stableFrames = 0;
+	let pushed = false;
 	while (Date.now() < deadline && isCurrent()) {
 		await nextPaint();
 		if (!isCurrent())
@@ -142,8 +143,19 @@ export async function waitForRestorePainted(
 		if (isRestoreStuck(view, st)) {
 			if (++stableFrames >= 3)
 				return;
-		} else {
-			stableFrames = 0;
+			continue;
+		}
+		stableFrames = 0;
+		// 源码模式的 getScroll() 会回显请求值（见 capture/ephemeral.ts 的 liveScroll），
+		// 落定后回读与请求差不到一整行 —— 那就是噪声，不是漂走。以前这里每帧重贴，编辑器
+		// 把每一次都当成一次新滚动，落点于是被自己推低（2026-12-06 实测：视口顶每次少一行，
+		// 切走时把偏了的位置写进库，累积成「每次切回都往上挪」）。
+		// 只在**真的漂走**（差一整行及以上）时才补一次；补过还漂说明有人在抢，也不再推。
+		const now = readEphemeralState(view);
+		const wanted = st.scroll ?? 0;
+		const drifted = wanted > 0 && now?.scroll !== undefined && Math.abs(now.scroll - wanted) >= 1;
+		if (drifted && !pushed) {
+			pushed = true;
 			applyEphemeralState(view, st);
 		}
 	}
