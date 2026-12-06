@@ -36,18 +36,52 @@ function makeHarness(opts: { block?: boolean; targetTop?: number; scrollTop?: nu
 	scrollDOM.getBoundingClientRect = () => ({ top: 0, bottom: 297, left: 0, right: 800, width: 800, height: 297 }) as DOMRect;
 
 	// 文档：200 行，第 n 行从 (n-1)*10 起。表格从第 6 行起，所以第 50 行的 from 是 490。
+	// `lineAt` 让「表格那一行落在哪个块」问得出来：整体块时块起点是第 6 行（pos 50），
+	// 直通到文档末尾 —— 表格 widget 的形状。
 	const doc = {
 		lines: 200,
 		length: 2000,
 		line: (n: number) => ({ from: (n - 1) * 10 }),
+		lineAt: (pos: number) => ({ number: block ? Math.max(6, Math.floor(pos / 10) + 1) : Math.floor(pos / 10) + 1 }),
 		toString: () => 'x'.repeat(2000),
 	};
+
+	// 整体块时 DOM 里真的挂着一张 table-editor（thead 1 行 + 94 个数据行），行级像素由 `<tr>`
+	// 决定；目标行（第 50 行 = 表内第 45 行）的顶落在 BLOCK_TOP —— 于是「正确答案」是 220，
+	// 而不是整块底 3083。
+	// 行的屏幕位置 = 文档坐标 - scrollTop（真机上 getBoundingClientRect 就是这么动的）。
+	// 文档坐标里第 50 行（表内数据第 45 行）的顶是 BLOCK_TOP + 45 × 30。
+	const contentDOM = document.createElement('div');
+	if (block) {
+		const table = document.createElement('table');
+		table.className = 'table-editor';
+		const thead = document.createElement('thead');
+		const headerTr = document.createElement('tr');
+		headerTr.getBoundingClientRect = () => {
+			const top = BLOCK_TOP - scrollDOM.scrollTop;
+			return { top, bottom: top + 30 } as DOMRect;
+		};
+		thead.appendChild(headerTr);
+		const tbody = document.createElement('tbody');
+		for (let i = 0; i < 94; i++) {
+			const tr = document.createElement('tr');
+			const docTop = BLOCK_TOP + (i + 1) * 30;
+			tr.getBoundingClientRect = () => {
+				const top = docTop - scrollDOM.scrollTop;
+				return { top, bottom: top + 30 } as DOMRect;
+			};
+			tbody.appendChild(tr);
+		}
+		table.appendChild(thead);
+		table.appendChild(tbody);
+		contentDOM.appendChild(table);
+	}
 
 	const cm = {
 		state: { doc },
 		scrollDOM,
+		contentDOM,
 		viewport: { from: 0, to: 1 << 30 },
-		// 视口顶端探到的 pos：表格第一行的 from。整体块里不管探哪里都是它。
 		posAtCoords: () => TABLE_FIRST_LINE_FROM,
 		// 整体块：任何 pos 都是同一矩形；普通行才按 pos 给各自的顶。
 		coordsAtPos: (pos: number) =>
@@ -56,6 +90,7 @@ function makeHarness(opts: { block?: boolean; targetTop?: number; scrollTop?: nu
 				: { top: pos === 500 ? targetTop : BLOCK_TOP, bottom: (pos === 500 ? targetTop : BLOCK_TOP) + 24 },
 		requestMeasure: () => undefined,
 		defaultLineHeight: 24,
+		lineBlockAt: (pos: number) => (block ? { from: 50, to: 2000 } : { from: pos, to: pos }),
 	};
 
 	const containerEl = document.createElement('div');
