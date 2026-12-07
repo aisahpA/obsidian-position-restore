@@ -377,6 +377,17 @@ export class RecentFilesBrowser {
 	};
 
 	private onKeyDown(ev: KeyboardEvent): void {
+		// 组合中的键不属于这份列表：输入法还在拼字，Enter 是它的「上屏原始输入」（混打英文
+		// 时最常见），方向键是它挑候选的手，两者都不是读者的跳转。`input` 那一侧已经有同一道
+		// 守卫（见下面 filter 那段注释），可 keydown 早于 compositionend 投递 —— 光守 input
+		// 拦不住这一下，拼音还没上屏，列表已经跳走了。
+		//
+		// 两个判据都要：老 iOS WKWebView 在组合中报 `keyCode 229`，而那里 `isComposing` 是
+		// false，只认前一个就等于没守。`keyCode` 是废弃字段，可那一档平台只有它认得出；经一次
+		// 断言去读，是因为这条规则不许就地禁掉（见 eslint 的 no-restricted-disable）。
+		const legacyComposing = (ev as unknown as { keyCode?: number }).keyCode === 229;
+		if (ev.isComposing || legacyComposing)
+			return;
 		// 在某个**箭头**持焦点时按下的键，由那个按钮自己作答：Enter 是它的按下，而方向键
 		// 属于读者手下的控件，不属于它下面的列表。
 		const on = ev.target instanceof Element ? ev.target : null;

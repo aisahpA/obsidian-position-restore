@@ -401,6 +401,32 @@ describe('RecentFilesModal —— 键盘', () => {
 		expect(h.jumpTo).toHaveBeenCalledWith(1, undefined);
 	});
 
+	it('输入法还在拼字时按下的键不跳走，也不抢它的候选', () => {
+		// 拼音 / 日文输入法里 Enter 是「上屏原始输入」（混打英文时最常见），方向键是挑候选的
+		// 手。两者都在 keydown 里到，而 input 那一侧的守卫来得太晚：上屏之前列表已经跳走了。
+		// 老 iOS WKWebView 还报 keyCode 229，那里 isComposing 是 false。
+		const entries = [visit('a.md', NOW - 5 * MINUTE), visit('b.md', NOW - 2 * MINUTE), visit('c.md', NOW)];
+		const h = harness(entries, 2, { 'a.md': '', 'b.md': '', 'c.md': '' });
+		h.key('ArrowDown'); // c.md
+		h.key('ArrowDown'); // b.md
+
+		const composing = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		Object.defineProperty(composing, 'isComposing', { value: true });
+		h.modal.contentEl.dispatchEvent(composing);
+		expect(h.jumpTo).not.toHaveBeenCalled();
+		expect(composing.defaultPrevented).toBe(false);
+
+		// 老 WebKit 那一档：isComposing 是 false，只有 keyCode 229 认得出这一下。
+		const legacy = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		Object.defineProperty(legacy, 'keyCode', { value: 229 });
+		h.modal.contentEl.dispatchEvent(legacy);
+		expect(h.jumpTo).not.toHaveBeenCalled();
+
+		// 组合结束之后 Enter 仍然是它自己：跳转还在。
+		h.key('Enter');
+		expect(h.jumpTo).toHaveBeenCalledWith(1, undefined);
+	});
+
 	it('每按一次挪一行，并让挪到的那一行留在视野里', () => {
 		// 一个位置，一次挪一行，而列表跟着它 —— 这样读者能看见自己在哪儿，而不是一个高亮
 		// 移出屏幕。（jsdom 不排布任何东西，所以这里看到的是浏览器自己那点最小的滚动；
