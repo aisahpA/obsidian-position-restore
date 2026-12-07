@@ -56,6 +56,13 @@ const RELAND_MAX_MS = 3000;
 const RELAND_FIRST_STEP_MS = 200;
 const RELAND_MAX_STEP_MS = 700;
 
+// 阅读视图揭幕后「还没真正滚过」时的补落：applyScroll 被渲染器的 computed 门拒绝后会排进
+// rendered 队列，什么时候落由渲染器决定；而 readEphemeralState 会提前回显请求的 scroll，
+// 只看回读会误判已经落定。于是补三轮：立即一次，之后每 200ms 一次，整段不超过 600ms。
+// 这几轮在揭幕之后跑，不产生空白；读者一碰就停，不跟用户滚动较劲（2026-12-07 拍板）。
+const PREVIEW_RELAND_STEP_MS = 200;
+const PREVIEW_RELAND_MAX_TRIES = 3;
+
 // 揭开之前的像素落定（settleSourcePixels）的预算。有界，好让遮罩永远不会把笔记按住太久：
 // 遮罩的安全定时器（COVER_SAFETY_MS，2000ms —— 见 ../ui/cover.ts）必须比整个被遮住的阶段
 // —— 等内容就绪 + 等绘制 + 这次落定 —— 多活出一段余量。超时后揭开照样进行；揭开后的
@@ -175,8 +182,10 @@ export class SourcePixelCorrector {
 	//     以上），针对那些没有落定的路径（源码滑行）或落定超时的路径。不循环：一轮又一轮
 	//     去追 open 流水线自己的重应用，正是那个被报告的抖动背后的可见拉锯。
 	// 阅读模式没有按行的 DOM 钩子，所以它保留下面这个自适应回读循环（预览的 getScroll
-	// 一旦真的滚过就是像素推导出来的；回显期由 hasPreviewScrolled 排除掉）。读者一碰视图
-	// 就中止（**新的**触摸 —— 打开文件的那一下被快照成基准），所以它从不跟用户的滚动较劲。
+	// 一旦真的滚过就是像素推导出来的；回显期由 hasPreviewScrolled 认出来）。回显期不再直接
+	// 放弃，而是有界地把同一个 scroll 重发几次：短遮罩揭幕时渲染器可能还没落，那一趟迟到的
+	// 落地就是手机「停在顶部」的样子。读者一碰视图就中止（**新的**触摸 —— 打开文件的那一下
+	// 被快照成基准），所以它从不跟用户的滚动较劲。
 	// 它在恢复括号还开着的时候跑，所以轮询无法把这次纠正自己的滚动记成用户移动；纠正从不
 	// 写库记录（只用于显示）。
 	async relandDriftedScroll(view: MarkdownView, st: EphemeralState | undefined, isCurrent: () => boolean) {
@@ -195,11 +204,21 @@ export class SourcePixelCorrector {
 		let bestMiss = Infinity;
 		let noProgress = 0;
 		let stepMs = RELAND_FIRST_STEP_MS;
+		let unlandedTries = 0;
 		while (isCurrent() && Date.now() < deadline) {
 			if (this.state.lastTouchAt > touchBaseline)
 				return;
-			if (!hasPreviewScrolled(view))
-				return; // 回显期：渲染器还没落地 —— 由它去
+			if (!hasPreviewScrolled(view)) {
+				// 回显期：getScroll 会先报请求值，但像素还没动。以前这里直接 return，
+				// 手机上渲染器那趟来得晚，就再没人施加第二次 ⇒ 停在顶部（2026-12-07 实测）。
+				// 有界重发同一个 scroll；三次之后仍没落就交给读者，不再折腾。
+				if (unlandedTries >= PREVIEW_RELAND_MAX_TRIES)
+					return;
+				unlandedTries++;
+				applyEphemeralState(view, { ...st, scroll: target });
+				await delay(PREVIEW_RELAND_STEP_MS);
+				continue;
+			}
 			const now = readEphemeralState(view);
 			if (!now || now.scroll === undefined)
 				return;

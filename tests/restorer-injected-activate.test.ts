@@ -375,8 +375,8 @@ describe('Restorer.completeInjectedRestore', () => {
 		expect(state.lastLoadedFilePath).toBe('a.md');
 	});
 
-	it('没有注入过的阅读恢复照旧遮 —— 没有人替它落定，首绘的顶部得藏住', async () => {
-		const state = new PositionState(DEFAULT_SETTINGS);
+	it('没有注入过的阅读恢复照旧遮 400ms，不受开关影响', async () => {
+		const state = new PositionState({ ...DEFAULT_SETTINGS, restoreOpenCover: true });
 		state.lastActiveFilePath = 'a.md';
 		const leaf = makeLeaf('leaf-1');
 		const view = makePreviewView(leaf, 'a.md');
@@ -389,13 +389,14 @@ describe('Restorer.completeInjectedRestore', () => {
 			},
 		};
 		const store = new PositionStore(app as never, { db: { 'a.md': RECORD } } as never);
-		const restorer = new Restorer(app as never, DEFAULT_SETTINGS, store, state);
+		const restorer = new Restorer(app as never, { ...DEFAULT_SETTINGS, restoreOpenCover: true }, store, state);
 		const restoreCover = vi.spyOn(state.cover, 'restoreCover');
 
 		await restorer.restoreEphemeralState();
 
+		// 开关只管编辑视图的首绘短盖；阅读这道 400ms 恢复遮罩照旧涂，到点揭开。
 		expect(restoreCover).toHaveBeenCalledTimes(1);
-		expect(view.contentEl.style.opacity).toBe(''); // 落定后照样揭开
+		expect(view.contentEl.style.opacity).toBe('');
 		expect(state.restoreRun).toBe(1);
 	});
 

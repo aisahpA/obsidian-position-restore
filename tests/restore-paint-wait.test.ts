@@ -182,14 +182,64 @@ describe('阅读视图的短遮罩不受开关管', () => {
 		p.report(null); // 渲染器还没量完：内容就绪这一段会一直等下去
 		const startedAt = Date.now();
 		const restore = modes.maskedRestoreSt(p.view, { scroll: 10 }, () => true);
-		// 快到预算末尾才就绪，而且永远落不到目标行上（渲染器一直说「还在顶部」）。
-		window.setTimeout(() => p.report(0), RESTORE_MASK_BUDGET_PREVIEW - 300);
+		// 早于预算末尾才就绪，而且永远落不到目标行上（渲染器一直报「还在顶部」）。
+		window.setTimeout(() => p.report(0), 100);
 
 		await restore;
 		const elapsed = Date.now() - startedAt;
-		// 两段各算各的会到「预算 + 剩下的那一截」；共享一条则贴着预算本身收手。
-		expect(elapsed).toBeGreaterThanOrEqual(RESTORE_MASK_BUDGET_PREVIEW - 200);
+		// 内容就绪若另起 2000ms 的上限，这里会到 2 秒以上。
+		expect(elapsed).toBeGreaterThanOrEqual(RESTORE_MASK_BUDGET_PREVIEW - 100);
 		expect(elapsed).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW + 400);
 		expect(p.view.contentEl.style.opacity).toBe('');
+	});
+});
+
+describe('阅读揭幕后的有界补落', () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	function makePixels() {
+		return { pixels: new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS)) };
+	}
+
+	it('渲染器迟迟不落时按 200ms 重发三次后停手', async () => {
+		const p = makePreviewView();
+		p.report(0); // 回显 0，真正的 scroller 还没动
+		const { pixels } = makePixels();
+
+		const done = pixels.relandDriftedScroll(p.view, { scroll: 10 }, () => true);
+		await vi.advanceTimersByTimeAsync(650);
+		await done;
+
+		expect(p.applies).toEqual([10, 10, 10]);
+	});
+
+	it('中途真正落定就不再重发', async () => {
+		const p = makePreviewView();
+		p.report(0);
+		const { pixels } = makePixels();
+
+		const done = pixels.relandDriftedScroll(p.view, { scroll: 10 }, () => true);
+		window.setTimeout(() => p.report(10), 100); // 第一次补落之后就真落定了
+		await vi.advanceTimersByTimeAsync(650);
+		await done;
+
+		expect(p.applies).toEqual([10]); // 不再有 200ms/400ms 那两次
+	});
+
+	it('读者新的触摸立即中止，不跟用户较劲', async () => {
+		const p = makePreviewView();
+		p.report(0);
+		const state = new PositionState(DEFAULT_SETTINGS);
+		const pixels = new SourcePixelCorrector(state);
+
+		const done = pixels.relandDriftedScroll(p.view, { scroll: 10 }, () => true);
+		window.setTimeout(() => {
+			state.lastTouchAt = Date.now() + 1000;
+		}, 100);
+		await vi.advanceTimersByTimeAsync(650);
+		await done;
+
+		expect(p.applies).toEqual([10]); // 只跑第一轮；没有触摸时会补三轮
 	});
 });

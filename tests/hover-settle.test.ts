@@ -29,17 +29,26 @@ function harness() {
 	const opened: HTMLElement[] = [];
 	const settle = new PreviewSettle();
 	settle.attach(parent as unknown as HoverParent, el => opened.push(el));
+	settles.push(settle);
 	return { parent, opened, settle };
 }
 
 let frames: FrameRequestCallback[] = [];
+// 前两个用例故意让循环继续等（那正是它们要钉的事），但测试收尾必须让它把当前那次
+// nextPaint 收掉：它带着一个 100ms 的 timeout，环境拆掉之后才回调就会拿到 undefined 的
+// window，在全量跑里报成未处理拒绝。停掉循环再取走余下的帧，两件事都做才干净。
+let settles: PreviewSettle[] = [];
 
 beforeEach(() => {
 	frames = [];
+	settles = [];
 	vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
 });
 
-afterEach(() => {
+afterEach(async () => {
+	for (const settle of settles)
+		settle.stop();
+	await paint(2);
 	vi.unstubAllGlobals();
 	document.body.innerHTML = '';
 });
