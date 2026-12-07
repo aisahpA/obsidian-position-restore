@@ -211,6 +211,49 @@ describe('表格 widget 里的行按 DOM 量（tableRowOffset）', () => {
 		return { cm, headerTr, trs, scroller };
 	}
 
+	// 两张表同时渲染：第一张在视口上方（顶 -2000，94 个数据行），第二张是目标（顶 300，2 个
+	// 数据行）。posAtDOM 把两个元素各自映射到块的起点 —— 真机上 CM6 对整块 widget 就是这么答的。
+	function makeTwoTableCm() {
+		const contentDOM = document.createElement('div');
+		const addTable = (tableTop: number, rows: number[]) => {
+			const table = document.createElement('table');
+			table.className = 'table-editor';
+			const thead = document.createElement('thead');
+			const header = document.createElement('tr');
+			header.getBoundingClientRect = () => rect(tableTop, 30);
+			thead.appendChild(header);
+			const tbody = document.createElement('tbody');
+			for (const top of rows) {
+				const tr = document.createElement('tr');
+				tr.getBoundingClientRect = () => rect(top, 30);
+				tbody.appendChild(tr);
+			}
+			table.appendChild(thead);
+			table.appendChild(tbody);
+			contentDOM.appendChild(table);
+			return table;
+		};
+		const first = addTable(-2000, Array.from({ length: 94 }, (_, i) => -2000 + (i + 1) * 30));
+		const second = addTable(300, [330, 360]);
+		const scroller = document.createElement('div');
+		Object.defineProperty(scroller, 'clientHeight', { value: 297, configurable: true });
+		scroller.getBoundingClientRect = () => rect(0, 297);
+		const starts = new Map<Node, number>([[first, 50], [second, 1090]]);
+		const cm = {
+			state: { doc: { lines: 200, length: 2000, line: (n: number) => ({ from: (n - 1) * 10 }), lineAt: () => ({ number: 110 }), toString: () => 'x' } },
+			scrollDOM: scroller,
+			contentDOM,
+			viewport: { from: 0, to: 1 << 30 },
+			posAtDOM: (node: Node) => starts.get(node) ?? -1,
+			posAtCoords: () => 1090,
+			coordsAtPos: () => ({ top: 300, bottom: 400 }),
+			requestMeasure: () => undefined,
+			defaultLineHeight: 30,
+			lineBlockAt: () => ({ from: 1090, to: 1200 }),
+		};
+		return { cm };
+	}
+
 	function rect(top: number, height: number): DOMRect {
 		return { top, bottom: top + height, left: 0, right: 800, width: 800, height } as DOMRect;
 	}
@@ -244,11 +287,21 @@ describe('表格 widget 里的行按 DOM 量（tableRowOffset）', () => {
 		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 55)).toBeNull();
 	});
 
-	it('块的起点与 DOM 里那张表对不上时交回 null', () => {
+	it('posAtDOM 答的不是这一块时交回 null，不拿别的表顶账', () => {
+		// 视口里挂着的那张表属于别的块：量它等于量一个不相干的位置，宁可退回不纠正。
 		const { cm } = makeTableCm({ bodyRows: 94, tableTop: 0 });
+		(cm as unknown as { posAtDOM: (n: Node) => number }).posAtDOM = () => 9000;
 		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
-		// 块起点 pos 是 55，但文档里第 6 行的 pos 也是 55；换成不同块起点行对不上。
-		expect(call(pixels, cm, { line: 40, from: 9000, to: 10000 }, 55)).toBeNull();
+		expect(call(pixels, cm, { line: 6, from: 55, to: 2000 }, 55)).toBeNull();
+	});
+
+	it('同屏两张表时量的是目标那一张，不是 DOM 里第一张', () => {
+		// 多表笔记：目标行在第二张表里，而 DOM 第一张也是表（它在视口上方，顶在 -2000）。
+		// 按第一张量会得到 -1940 —— 一个把视口拽到天上的偏移；正解是第二张表那一行的 360。
+		const { cm } = makeTwoTableCm();
+		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
+		// 块起点 1090 = 第二张表表头那一行；目标行 0 基 112 = 表内第 4 行 = 第 2 个数据行。
+		expect(call(pixels, cm, { line: 110, from: 1090, to: 1200 }, 112)).toBe(360);
 	});
 });
 

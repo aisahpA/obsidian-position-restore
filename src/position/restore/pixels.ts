@@ -28,6 +28,10 @@ export interface CmLike {
 	// 下到 DOM。
 	// 可选：测试替身不一定建 DOM。
 	contentDOM?: HTMLElement;
+	// CM6 公开 API：某个 DOM 节点在文档里的 pos。对表格 widget 的 `table` 元素问它，答的是
+	// **这一块的起点** —— 把 DOM 里的表和文档里的块对上的唯一依据（CM6 只渲染视口附近的块，
+	// 所以 DOM 顺序不等于文档顺序）。可选：测试替身不一定有。
+	posAtDOM?(node: Node, offset: number): number;
 }
 
 // 原生源码编辑器把一张管道表格渲染成**一个**整体 widget（DOM 里是 `table.table-editor`，
@@ -411,52 +415,61 @@ export class SourcePixelCorrector {
 	// DOM 结构（Obsidian 原生渲染，实测 94 行表格）：`table.table-editor > thead > tr`（表头那一行）
 	// 加 `tbody > tr`（数据行，与 markdown 的数据行一一对应，**不含** `|---|` 分隔行）。
 	//
-	// 换算的基准是**目标行在表内第几行**。表内行号由调用方给（targetLine0Based 是 0 基的顶行
-	// 行号，与 st.scroll 同一套基准），表格起始行由 tableStartLine 从 DOM 与块的对应关系里取）。这条路径只服务「目标行确定属于
-	// 某张表」的场景，所以拿不到表起始行时交回 null，由调用方退回不纠正。
+	// 换算的基准是**目标行在表内第几行**：表内行号 = 目标行 − 表格起始行 + 1，而起始行由
+	// tableBlockStart 从块本身问出来，不是从 DOM 数出来的。表格若还没渲染、DOM 里配不上这一块，
+	// 交回 null，由调用方退回不纠正。
 	private tableRowOffset(cm: CmLike, block: { line: number; from: number; to: number }, targetLine0Based: number): number | null {
 		const contentDOM = cm.contentDOM;
 		if (!contentDOM)
 			return null;
-		const scroller = cm.scrollDOM;
-		const tables = Array.from(contentDOM.querySelectorAll('table.table-editor'));
-		if (tables.length === 0)
+		const tables = Array.from(contentDOM.querySelectorAll<HTMLTableElement>('table.table-editor'));
+		const table = this.renderedTableFor(cm, tables, block);
+		if (!table)
 			return null;
-		const scrollerRect = scroller.getBoundingClientRect();
-		// 块起点 pos 就是这张表第一行的 pos：拿它和 DOM 顺序里的第一张表对齐。对不上说明那张表
-		// 还没渲染出来（或者不是这一块），交回 null 让调用方退回不纠正。
-		for (const table of tables) {
-			const line = block.line;
-			const from = cm.state.doc.line(line).from;
-			if (from !== block.from)
-				continue;
-			const headRows = Array.from(table.querySelectorAll(':scope > thead > tr'));
-			const bodyRows = Array.from(table.querySelectorAll(':scope > tbody > tr'));
-			const spanLines = headRows.length + 1 + bodyRows.length;
-			if (targetLine0Based + 1 >= line && targetLine0Based + 1 < line + spanLines) {
-				const k = targetLine0Based + 1 - line + 1; // 表内第几行（表头为 1）
-				let rect: DOMRect | null = null;
-				if (k === 1)
-					rect = headRows.length > 0 ? headRows[0].getBoundingClientRect() : null;
-				else if (k === 2)
-					rect = headRows.length > 0 ? headRows[headRows.length - 1].getBoundingClientRect() : null;
-				else {
-					const idx = k - 3;
-					rect = idx >= 0 && idx < bodyRows.length ? bodyRows[idx].getBoundingClientRect() : null;
-				}
-				if (!rect)
-					return null;
-				// 还没布局（widget 刚渲染、这一帧还没量过）：全 0 矩形不是真值，交回 null 让
-				// 调用方下一帧再问。landTableTarget 的同步那次尤其需要这道闸门。
-				if (rect.bottom - rect.top <= 0)
-					return null;
-				// 分隔行（k === 2）没有自己的元素：它钉住的是表头下沿。
-				const top = k === 2 ? rect.bottom : rect.top;
-				return top - scrollerRect.top;
-			}
+		const line = block.line;
+		const headRows = Array.from(table.querySelectorAll(':scope > thead > tr'));
+		const bodyRows = Array.from(table.querySelectorAll(':scope > tbody > tr'));
+		const spanLines = headRows.length + 1 + bodyRows.length;
+		if (targetLine0Based + 1 < line || targetLine0Based + 1 >= line + spanLines)
+			return null;
+		const k = targetLine0Based + 2 - line; // 表内第几行（表头为 1）
+		let rect: DOMRect | null = null;
+		if (k === 1)
+			rect = headRows.length > 0 ? headRows[0].getBoundingClientRect() : null;
+		else if (k === 2)
+			rect = headRows.length > 0 ? headRows[headRows.length - 1].getBoundingClientRect() : null;
+		else {
+			const idx = k - 3;
+			rect = idx >= 0 && idx < bodyRows.length ? bodyRows[idx].getBoundingClientRect() : null;
+		}
+		if (!rect)
+			return null;
+		// 还没布局（widget 刚渲染、这一帧还没量过）：全 0 矩形不是真值，交回 null 让
+		// 调用方下一帧再问。landTableTarget 的同步那次尤其需要这道闸门。
+		if (rect.bottom - rect.top <= 0)
+			return null;
+		// 分隔行（k === 2）没有自己的元素：它钉住的是表头下沿。
+		const top = k === 2 ? rect.bottom : rect.top;
+		return top - cm.scrollDOM.getBoundingClientRect().top;
+	}
+
+	// 从已渲染的表格里认出**这一块**的那一张。
+	//
+	// 不能按 DOM 顺序取第一张：多表笔记里同屏能有两三张表，而 CM6 只渲染视口附近的块，「DOM
+	// 里第几张」与「文档里第几张」因此是两回事。目标行在第二张表、而 DOM 第一张也是表时，按第一
+	// 张量出来的偏移属于完全另一个位置，读者看到的就是视口朝那儿跳一下。
+	//
+	// 判据是 posAtDOM：它答的是「这个元素在文档的哪个 pos 上」，对整块 widget 答的就是块的起点，
+	// 正好和 tableBlockStart 给出的 from 对得上。摸不到它（测试替身）时，只剩「DOM 里只有一张表」
+	// 这一种说得通的情形；多张表则无从判断 —— 宁可不量。
+	private renderedTableFor(cm: CmLike, tables: HTMLTableElement[], block: { from: number }): HTMLTableElement | null {
+		if (cm.posAtDOM) {
+			for (const table of tables)
+				if (cm.posAtDOM(table, 0) === block.from)
+					return table;
 			return null;
 		}
-		return null;
+		return tables.length === 1 ? tables[0] : null;
 	}
 
 	// 表格块专用的**尽早落地**：core 对整体 widget 的落法是「块底对齐视口底」（见
