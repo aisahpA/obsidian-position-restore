@@ -93,7 +93,7 @@ places.attach({openFile→stack.openFilePlain,
 **同一个命令也作用在第三方视图上**（youtnote 这类插件把正文画在自己的视图里）：目标由
 [`viewInUse`](/src/shared/leaf.ts#L41) 答出（活动视图在侧栏里才退回主区最近用过的那个），
 markdown 走上面那条老路；别的视图走 [`goToViewEdge`](/src/position/manager.ts#L286)：
-用 [`scrollContainerIn`](/src/shared/wait.ts#L219) 找真正在滚的元素、只滚、不记步、不 hold。
+用 [`scrollContainerIn`](/src/shared/wait.ts#L215) 找真正在滚的元素、只滚、不记步、不 hold。
 光标只有在 [`editorForView`](/src/shared/leaf.ts#L90) 能证明「这个编辑器属于这个视图」时才动
 （`workspace.activeEditor` 那条通道），证不出来就只滚。
 
