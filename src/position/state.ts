@@ -147,7 +147,12 @@ export class PositionState {
 	// ===== 恢复后的方位提示 =====
 	cue: RestoreCue;
 
+	// 设置是实时读的同一个对象（见 main.ts 的 loadSettings）；恢复路径据此决定「涂不涂」，
+	// 但闸门、注入与落点纠正在两个取值下都照旧。
+	readonly settings: PluginSettings;
+
 	constructor(settings: PluginSettings) {
+		this.settings = settings;
 		this.cue = new RestoreCue(settings);
 	}
 

@@ -204,10 +204,18 @@ export class RestoreModes {
 		isCurrent: () => boolean,
 		apply: () => boolean,
 	) {
+		// `restoreOpenCover` 只管编辑视图：那是 open 一开始就涂的首绘短盖，关掉后微调更舒服。
+		// 阅读视图的这道恢复遮罩与它无关（设置描述里的「阅读视图不受影响」说的就是这件事），
+		// 2026-12-07 按用户拍板恢复：只盖到 RESTORE_MASK_BUDGET_PREVIEW（400ms），到点就揭。
+		// 盖不住的那一闪只是没捡到的便宜；真正要保证的是落点，交给揭幕后的补落
+		// （anchorToSettledState → relandDriftedScroll）。
+		const mode = view.getMode();
+		const drawCover = mode === 'preview' || (mode === 'source' && this.state.settings.restoreOpenCover);
 		// 把正在构建的恢复藏起来；最后揭开它的是 finally 里的
 		// revealRestoreCover 和 restoreEphemeralState 顶部那一个（给被顶掉的
 		// 恢复用）。
-		this.state.cover.restoreCover(view);
+		if (drawCover)
+			this.state.cover.restoreCover(view);
 		// 遮罩从这一刻起算，**整段被遮住的阶段共享这一条预算**：读者能感知的只有「盖上到
 		// 揭开」这一段，所以只该有一个数 —— 拆成几段独立的上限会相加（曾经 2000 + 2000）。
 		const maskDeadline = Date.now() + (view.getMode() === 'preview'
@@ -244,8 +252,10 @@ export class RestoreModes {
 			// 吃掉大半，两者的和必须落在同一个 maskDeadline 之内（见 wait.ts 的
 			// RESTORE_MASK_BUDGET_PREVIEW）。剩下的不够就直接揭幕，不等。
 			if (scrollable && st) {
+				// 没涂布时不跑这条循环：它会反复施加 st，没藏起来就是肉眼可见的拉锯。
+				// 阅读视图现在有 400ms 的短遮罩，所以这条循环会跑；剩下的预算一到就收手。
 				const remaining = maskDeadline - Date.now();
-				if (remaining > 0)
+				if (drawCover && remaining > 0)
 					await waitForRestorePainted(view, st, stillOurs, remaining);
 			} else {
 				// 同步类恢复；两帧确保结果已经画出来。
@@ -255,9 +265,11 @@ export class RestoreModes {
 			if (!isCurrent())
 				return;
 
-			// 源码模式：趁还遮着，用**一次**纠正收敛编辑器的测量并修正落点 ——
-			// 揭开之后再纠正，读起来就是一场肉眼可见的拉锯。
-			await this.pixels.settleSourcePixels(view, st, isCurrent, SETTLE_MAX_MS);
+			// 只有源码模式需要这一步：趁还遮着用**一次**纠正收敛编辑器的测量并修正落点，
+			// 揭开之后再纠正就是肉眼可见的拉锯。阅读没有按行的几何可读，那边靠揭幕后的
+			// 补落与漂移循环。源码开关关掉时也跳过这一步（2a 的边界）。
+			if (drawCover && mode === 'source')
+				await this.pixels.settleSourcePixels(view, st, isCurrent, SETTLE_MAX_MS);
 		} finally {
 			if (isCurrent()) {
 				// 既要揭掉 leaf 级的遮罩（来自 coverOpen）**又**要清掉这次恢复

@@ -22,6 +22,10 @@ export const zh: En = {
 	'openAndRestore.linkOpenPosition.options.start': '文件开头',
 	'openAndRestore.linkOpenPosition.options.restore': '已保存的位置',
 
+	'openAndRestore.restoreOpenCover.name': '编辑视图打开时遮住未落定的画面',
+	'openAndRestore.restoreOpenCover.desc':
+		'开：编辑视图打开时先盖住正文，等位置找好再揭开，不会看到画面跳一下；代价是开头有一小段空白。关：正文直接显示，会看到渲染时的微调；不管开还是关，最后都会回到上次的位置。阅读视图不受这个开关影响。',
+
 	'openAndRestore.restoreBreadcrumb.name': '打开笔记时提示所在小节',
 	'openAndRestore.restoreBreadcrumb.desc':
 		'恢复位置后，如果这一屏里看不到任何小节标题，就在笔记中间短暂显示你所在的小节路径。标题已经在屏幕上时不显示（一眼就能看出落在哪一节）；整篇只有一个标题时也不显示；整篇只有一个一级标题时，那多半就是文章标题，标签页上已经写着，不再念一遍。',

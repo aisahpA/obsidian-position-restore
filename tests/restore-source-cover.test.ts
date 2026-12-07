@@ -79,9 +79,14 @@ afterEach(() => {
 // 与 cm 里那个文档的 `toString()` 一致 —— docMatchesView（测量器那道最低保证）要它们相符，
 // 而「换文档了没有」与它无关（见本文件头部）。
 function makeHarness(
-	opts: { cover?: boolean | (() => boolean); scroll?: number | (() => number); cm?: unknown } = {},
+	opts: {
+		cover?: boolean | (() => boolean);
+		paint?: boolean;
+		scroll?: number | (() => number);
+		cm?: unknown;
+	} = {},
 ) {
-	const { cover = true, scroll = RECORD.scroll, cm } = opts;
+	const { cover = true, paint = true, scroll = RECORD.scroll, cm } = opts;
 	const containerEl = document.createElement('div');
 	const viewContent = document.createElement('div');
 	viewContent.className = 'view-content';
@@ -103,7 +108,7 @@ function makeHarness(
 	const state = new PositionState(DEFAULT_SETTINGS);
 	const modes = new RestoreModes(state);
 	if (cover) {
-		state.cover.cover(leaf, typeof cover === 'function' ? cover : undefined);
+		state.cover.cover(leaf, typeof cover === 'function' ? cover : undefined, paint);
 		covered.push([state, leaf]);
 	}
 	return { state, modes, leaf, view, viewContent };
@@ -218,6 +223,57 @@ describe('源码注入 open 的短盖', () => {
 			Platform.isPhone = wasPhone;
 			vi.useRealTimers();
 		}
+	});
+});
+
+// 设置 `restoreOpenCover` 关掉时，只拿掉**视觉稳定**那一层。闸门仍武装、位置仍注入、
+// 揭开后的落点纠正与锚定照旧；否则 `contentArrived()` 恒真，居中与像素测量会跑在上一篇上。
+describe('开关关掉：只装闸门，不涂布', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('屏幕上不涂、没有起点、也不等短盖；闸门照旧挡着旧文档', async () => {
+		let arrived = false;
+		const { state, modes, leaf, view, viewContent } = makeHarness({
+			cover: () => arrived,
+			paint: false,
+		});
+		expect(viewContent.style.opacity).toBe('');
+		expect(state.cover.isCovered(leaf)).toBe(false);
+		expect(state.cover.appliedAt(leaf)).toBeUndefined();
+		expect(state.cover.contentArrived(leaf)).toBe(false);
+
+		const settle = vi.spyOn(pixelsOf(modes), 'settleShortCover').mockResolvedValue(undefined);
+		const intoView = vi.fn();
+		(view.editor as unknown as { scrollIntoView: unknown }).scrollIntoView = intoView;
+		state.pendingLineFlash = { path: 'a.md', line: 60, at: Date.now() };
+
+		const done = modes.restoreInjectedSource(view, RECORD, () => true);
+		await vi.advanceTimersByTimeAsync(100);
+		// 读盘还没完：闸门关着，谁也不许碰旧文档。
+		expect(intoView).not.toHaveBeenCalled();
+
+		arrived = true;
+		await vi.advanceTimersByTimeAsync(2000);
+		await done;
+		expect(intoView).toHaveBeenCalledTimes(1);
+		// 没有盖布 ⇒ 不跑短盖等待，但共享收口照旧。
+		expect(settle).not.toHaveBeenCalled();
+		expect(state.lastAnchorAt).toBeGreaterThan(0);
+		expect(state.cover.isCovered(leaf)).toBe(false);
+	});
+
+	it('闸门没有保险定时器：关掉后仍一直等到新内容到位', async () => {
+		const { state, leaf } = makeHarness({ cover: () => false, paint: false });
+		await vi.advanceTimersByTimeAsync(2500);
+		// 若有那条两秒的安全定时器，表项会被 uncover 掉，闸门就恒真了。
+		expect(state.cover.contentArrived(leaf)).toBe(false);
+		expect(state.cover.isCovered(leaf)).toBe(false);
 	});
 });
 

@@ -2227,8 +2227,11 @@ beforeEach(() => {
 
 let disposables: Array<() => void> = [];
 
+// 这组用例钉「遍历的注入也会预遮」，出厂默认现在不涂，要显式打开。
+const COVER_SETTINGS = { ...DEFAULT_SETTINGS, restoreOpenCover: true };
+
 function makePatcherHarness(db: Record<string, unknown> = {}) {
-	const state = new PositionState(DEFAULT_SETTINGS);
+	const state = new PositionState(COVER_SETTINGS);
 	const leaf = makeLeaf('leaf-1');
 	const app = {
 		workspace: {
@@ -2247,7 +2250,7 @@ function makePatcherHarness(db: Record<string, unknown> = {}) {
 		settled: vi.fn(),
 		landing: vi.fn(),
 	};
-	const patcher = new OpenPatcher(app, DEFAULT_SETTINGS, store, state, funnel as never, { flushOnLeave: vi.fn() } as never);
+	const patcher = new OpenPatcher(app, COVER_SETTINGS, store, state, funnel as never, { flushOnLeave: vi.fn() } as never);
 	const inject = (patcher as unknown as { injectEphemeralStateOnOpen: InjectFn }).injectEphemeralStateOnOpen.bind(patcher);
 	disposables.push(() => state.cover.uncover(leaf));
 	return { state, leaf, inject, funnel };

@@ -81,6 +81,11 @@ interface PluginSettings {
 	// 走到的每一步，编辑模式都把落点居中并标出光标行；阅读模式只在跳转到小节（jump）时
 	// 标出包住落点的小节。目标元素在屏外时自然标不出来，不必先做判断。
 	flashLandingLine: boolean;
+	// 编辑视图打开时是否遮住尚未落定的画面。默认关：实测关掉后的页面微调比每次空白闪一下
+	// 更舒服。只管编辑视图的首绘短盖；阅读视图另有 400ms 的恢复遮罩，不受此开关影响。
+	// 闸门、注入与落点纠正照旧（见 docs/code-tour/00-改前必读.md §2）。后台标签页的遮罩
+	// 读者看不见，也不受它管。
+	restoreOpenCover: boolean;
 	// 为 base 视图选择性地记录滚动容器的原始 scrollTop。默认关闭：这个值是本机的，别的
 	// 设备同步过来的记录会用毫无意义的像素偏移盖掉本机那条。其它非 markdown 的 FileView
 	// 一律不记。
@@ -157,6 +162,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	linkOpenPosition: 'restore',
 	restoreBreadcrumb: true,
 	flashLandingLine: true,
+	restoreOpenCover: false,
 	recordBaseScroll: false,
 
 	navHistoryCap: 50,

@@ -28,6 +28,16 @@ export function positionSettingsPage(ctx: SettingsPageContext): SettingDefinitio
 			type: 'group',
 			heading: t('openAndRestore.heading'),
 			items: [
+				// 遮住未落定的画面只管编辑视图：关掉只让那几帧可见，不改「记什么、回到哪儿」。
+				// 它排在组长的最前面，「点双链打开时」只是打开方式之一，不是它的上级。
+				{
+					name: t('openAndRestore.restoreOpenCover.name'),
+					desc: t('openAndRestore.restoreOpenCover.desc'),
+					control: {
+						type: 'toggle',
+						key: 'restoreOpenCover',
+					},
+				},
 				{
 					name: t('openAndRestore.linkOpenPosition.name'),
 					desc: t('openAndRestore.linkOpenPosition.desc'),

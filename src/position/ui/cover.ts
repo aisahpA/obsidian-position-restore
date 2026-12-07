@@ -23,7 +23,8 @@ function leafContainer(leaf: WorkspaceLeaf): HTMLElement {
 //    见 pixels.settleShortCover）；
 //  · 后台注入标签页的落定（background-settle 的 settleBackground）—— 视图已建好、
 //    但第一次激活之前没有任何东西替它落定，而读者看不见那个 leaf：可以盖到静默为止。
-// 阅读视图与「只有光标」的注入从不预遮。
+// 阅读视图与「只有光标」的注入从不预遮。设置 `restoreOpenCover` 关掉时走第三形态：
+// 只武装闸门（`contentSwapGate`），不在屏幕上涂任何东西（见 cover() 的 paint 参数）。
 //
 // 一个 leaf 上那道遮罩的状态：保险定时器、它是**什么时候被读者看见的**，以及调用方给的
 // 「这篇内容到了吗」判据。遮罩**涂上**与**读者看得见**是两件事，`appliedAt` 记的是后者 ——
@@ -32,6 +33,10 @@ function leafContainer(leaf: WorkspaceLeaf): HTMLElement {
 // （见 pixels.settleShortCover）。
 interface CoverEntry {
 	timer: number;
+	// 这道遮罩**涂在屏幕上**了吗。设置 `restoreOpenCover` 关掉时仍要有表项装 contentSwapGate
+	// （否则恢复会跑在上一篇的几何上），但 painted=false：不涂、不计时、没有 appliedAt。
+	// `isCovered()` 只答这一项，`contentArrived()` 则不管它。
+	painted: boolean;
 	// **读者看得见**这道遮罩是从哪一刻起的（毫秒时间戳）；还没盖上、或没盖着时 undefined。
 	// 桌面上就是遮罩涂上 `.view-content` 那一刻（涂上就看得见）；手机端遮罩虽然也在
 	// setViewState 那一刻就涂上，可那时全屏的文件列表还盖着正文，读者什么都还没看见 ——
@@ -53,7 +58,7 @@ export class OpenCover {
 	private covered: Map<WorkspaceLeaf, CoverEntry> = new Map();
 
 	isCovered(leaf: WorkspaceLeaf): boolean {
-		return this.covered.has(leaf);
+		return this.covered.get(leaf)?.painted === true;
 	}
 
 	// 这道遮罩**读者看得见**的时刻（毫秒时间戳）；还没盖上、或没盖着时返回 undefined ——
@@ -65,7 +70,8 @@ export class OpenCover {
 	// 这次 open 的「新内容到了吗」现在成立吗 —— 恢复那条路（modes.restoreInjectedSource）
 	// 借用它，好在碰编辑器之前先确认**这篇**笔记的内容已经进到编辑器里（居中与短盖量的都是
 	// 像素，落在上一篇的几何上全是白做，见 pixels.noteArrived）。本来就没盖布时返回 true：
-	// 没有别的笔记要等它让位，也就没什么可等的。
+	// 表里根本没有这道闸门时返回 true（没别的笔记要等它让位）。开关关掉时装的是
+	// painted=false 的表项，那道闸门照旧在，这里照旧等它。
 	contentArrived(leaf: WorkspaceLeaf): boolean {
 		const entry = this.covered.get(leaf);
 		return entry?.ready ? entry.ready() : true;
@@ -90,7 +96,11 @@ export class OpenCover {
 	// 保险定时器的起点。已经遮着时再遮一次（重放的重注入）不能开出第二个 reapplyCover 循环 ——
 	// 正在跑的那个循环会一直遮到 uncover()；这里只刷新保险定时器，并保住最初的起点
 	// （重注入属于同一次 open，不该被推迟）。
-	cover(leaf: WorkspaceLeaf, ready?: () => boolean): void {
+	//
+	// `paint=false` 只装闸门：设置 `restoreOpenCover` 关掉时，恢复流水线仍要等新内容到位，
+	// 但屏幕上不涂任何东西，也没有 appliedAt、保险定时器或 rAF 循环（等待者靠 `isCovered()`
+	// 答 false 立刻跳过）。后台标签页的清扫照旧传 true（读者看不见，没有空白的代价）。
+	cover(leaf: WorkspaceLeaf, ready?: () => boolean, paint = true): void {
 		const existing = this.covered.get(leaf);
 		if (existing)
 			window.clearTimeout(existing.timer);
@@ -98,6 +108,7 @@ export class OpenCover {
 		// uncover 的提前返回也才一直成立。
 		const entry: CoverEntry = {
 			timer: 0,
+			painted: paint,
 			// **定义了的判据替换旧的；缺席的留给旧的。** 两种重入各要一边：
 			//  · core 会**重放** setViewState（未激活标签页的延迟重建、快速切换器再次选中当前
 			//    文件）。重放那一刻 leaf 上那个视图握着的**就是**这次要打开的文件，patcher 的
@@ -114,6 +125,8 @@ export class OpenCover {
 			appliedAt: existing?.appliedAt,
 		};
 		this.covered.set(leaf, entry);
+		if (!paint)
+			return;
 		this.applyCover(leaf);
 		this.markVisible(leaf, entry);
 		entry.timer = window.setTimeout(() => {
@@ -124,7 +137,8 @@ export class OpenCover {
 		// 之后才跑；同一个 leaf 的切换又可能用进来的视图自己的节点**替换**掉被遮住的那个。
 		// 所以每帧重施一次（赶在绘制之前），直到揭示为止，好让任何新搭出来的 .view-content
 		// 在自己的第一帧之前就被藏住。揭示或保险定时器都会让它停 —— 两者都走 uncover()。
-		if (!existing)
+		// 从「只装闸门」升级成真涂布时，之前没有循环在跑，这里要起一条。
+		if (!existing?.painted)
 			window.requestAnimationFrame(() => this.reapplyCover(leaf));
 	}
 
@@ -210,7 +224,9 @@ export class OpenCover {
 	// 被替换的节点生来就是没藏过的，所以「藏过一次」不等于「藏到揭示为止」。uncover() 是唯一出口。
 	private reapplyCover(leaf: WorkspaceLeaf): void {
 		const entry = this.covered.get(leaf);
-		if (!entry)
+		// 原来涂着的那道被一次 `paint=false` 的 open 顶掉了（开关关掉）：这条循环停在这里，
+		// 屏幕上残留的样式由随后那次恢复的 uncover() 清掉。
+		if (!entry?.painted)
 			return;
 		this.applyCover(leaf);
 		const before = entry.appliedAt;

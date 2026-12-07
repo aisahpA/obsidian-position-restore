@@ -59,6 +59,8 @@ const RECORD = {
 	scroll: 10,
 	cursor: { from: { line: 10, ch: 0 }, to: { line: 10, ch: 0 } },
 };
+// 这些用例钉的是「开关开着时源码注入预遮」的判据；出厂默认现在是关，要显式打开。
+const COVER_SETTINGS = { ...DEFAULT_SETTINGS, restoreOpenCover: true };
 const SOURCE_OPEN_A = (file = 'a.md'): ViewState => ({
 	type: 'markdown',
 	state: { file, mode: 'source' },
@@ -80,8 +82,9 @@ function makeHarness(
 	// 假的 vault：只有讲「按内容认这一篇」的测试才需要（真机上是 `app.vault`）。
 	// 不给时 `contentSwapGate` 的第二层判据缺席，闸门退回「文档对象换掉了没有」。
 	vault: unknown = undefined,
+	settings = COVER_SETTINGS,
 ) {
-	const state = new PositionState(DEFAULT_SETTINGS);
+	const state = new PositionState(settings);
 	const app = {
 		workspace: {
 			layoutReady,
@@ -99,10 +102,10 @@ function makeHarness(
 	// 就是对它调用的那些探子。
 	const funnel = { recordOpen, recordTeleport: vi.fn(), leave: vi.fn(), settled: vi.fn(), landing: vi.fn() };
 	const flushOnLeave = vi.fn();
-	const patcher = new OpenPatcher(app, DEFAULT_SETTINGS, store, state, funnel as never, { flushOnLeave } as never);
+	const patcher = new OpenPatcher(app, settings, store, state, funnel as never, { flushOnLeave } as never);
 	const inject = (patcher as unknown as { injectEphemeralStateOnOpen: InjectFn }).injectEphemeralStateOnOpen.bind(patcher);
 	disposables.push(() => state.cover.uncover(leaf));
-	return { state, leaf, inject, flushOnLeave, recordOpen };
+	return { state, leaf, inject, store, flushOnLeave, recordOpen };
 }
 
 afterEach(() => {
@@ -111,6 +114,16 @@ afterEach(() => {
 });
 
 describe('OpenPatcher 对「这是一次什么打开」的判定', () => {
+	it('出厂默认不预遮：位置照注入，闸门武装，屏幕不涂', () => {
+		const { state, leaf, inject } = makeHarness({ 'a.md': RECORD }, new Map(), true, makeLeaf('leaf-1'), undefined, DEFAULT_SETTINGS);
+		const result = inject(leaf, SOURCE_OPEN_A(), undefined) as Record<string, unknown>;
+
+		expect(result).toMatchObject({ scroll: 10 });
+		expect(state.cover.isCovered(leaf)).toBe(false);
+		expect(state.cover.contentArrived(leaf)).toBe(true);
+		expect(state.injectedOpenLeafIds.has('leaf-1')).toBe(true);
+	});
+
 	it('一次全新打开注入已存位置、预遮 leaf，并记下这一对', () => {
 		const { state, leaf, inject } = makeHarness({ 'a.md': RECORD });
 		const result = inject(leaf, SOURCE_OPEN_A(), undefined) as Record<string, unknown>;

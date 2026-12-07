@@ -424,8 +424,11 @@ export class OpenPatcher {
 		// 出现别的笔记」是划算的（2026-10-09 第十二轮之后改判，见 ui/cover.ts 的 cover()）。
 		// 手机端本来就如此（第十轮：选择文件的过程全屏盖住正文，旧画面没有读者）。
 		// ⚠️ 判据本身照旧武装（`contentArrived` 仍靠它）—— 遮盖的**时机**提前，但恢复流水线
-		// 依然要等新内容真进编辑器。
-		this.state.cover.cover(leaf, this.contentSwapGate(leaf, filePath));
+		// 依然要等新内容真进编辑器。设置关掉出厂默认就传 paint=false：闸门仍在，屏幕不涂；
+		// 读盘那几帧于是照原生显示旧笔记，这正是关掉开关要的取舍。这里只在源码路被调用；
+		// 阅读视图的首绘从不预遮，它那条 400ms 恢复遮罩由 modes.maskedRestore 自己管，
+		// 不受这个开关影响。
+		this.state.cover.cover(leaf, this.contentSwapGate(leaf, filePath), this.settings.restoreOpenCover);
 	}
 
 	// 这一次 open 的「新内容到了吗」判据 —— **恢复流水线靠它决定什么时候才能碰编辑器**（居中、

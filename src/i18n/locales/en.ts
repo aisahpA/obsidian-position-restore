@@ -11,6 +11,10 @@ export const en = {
 	'openAndRestore.linkOpenPosition.options.start': 'File start',
 	'openAndRestore.linkOpenPosition.options.restore': 'Saved position',
 
+	'openAndRestore.restoreOpenCover.name': 'Hide the unsettled view when opening in edit view',
+	'openAndRestore.restoreOpenCover.desc':
+		'On: in edit view the note body is briefly covered while the position is worked out, so you do not see the view jump; the trade-off is a short blank at the start. Off: the text shows right away, with small adjustments as the editor renders. Either way the position is restored. Reading view is not affected by this setting.',
+
 	'openAndRestore.restoreBreadcrumb.name': 'Name the restored section',
 	'openAndRestore.restoreBreadcrumb.desc':
 		'After a position is restored, briefly show the heading path of where you landed, but only when no heading is visible on screen. Nothing is shown when a heading is already in view (you can see where you are), when the note has only one heading, or when the note has exactly one level-1 heading, which is usually just the note title and already on the tab.',
