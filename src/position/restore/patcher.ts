@@ -130,26 +130,26 @@ export class OpenPatcher {
 			// 保存的记录不动）。先清空，免得某次从未走到 setViewState 的 open
 			// 留下的过期条目漏进这一次。
 			state.pendingLinkKind = undefined;
-		state.pendingLinkText = undefined;
-		const linktext: unknown = args[0];
-		const hasTarget = typeof linktext === 'string'
-			&& (linktext.includes('#') || linktext.includes('^'));
-		if (hasTarget) {
-			state.pendingLinkKind = 'anchorLink';
-			// 别名在**这里**剥掉，不是在读 key 的地方：送进来的是整个 wikilink，
-			// 而它的标签并不属于目标的一部分。
-			state.pendingLinkText = stripLinkAlias(linktext);
-		} else if (settings.linkOpenPosition === 'start') {
-			state.pendingLinkKind = 'startPlainLink';
-		}
+			state.pendingLinkText = undefined;
+			const linktext: unknown = args[0];
+			const hasTarget = typeof linktext === 'string'
+				&& (linktext.includes('#') || linktext.includes('^'));
+			if (hasTarget) {
+				state.pendingLinkKind = 'anchorLink';
+				// 别名在**这里**剥掉，不是在读 key 的地方：送进来的是整个 wikilink，
+				// 而它的标签并不属于目标的一部分。
+				state.pendingLinkText = stripLinkAlias(linktext);
+			} else if (settings.linkOpenPosition === 'start') {
+				state.pendingLinkKind = 'startPlainLink';
+			}
 			try {
 				return await originalOpenLinkText.apply(this, args);
 			} finally {
 				window.clearTimeout(state.pendingLinkKindTimeout);
 				state.pendingLinkKindTimeout = window.setTimeout(() => {
 					state.pendingLinkKind = undefined;
-				state.pendingLinkText = undefined;
-			}, 500);
+					state.pendingLinkText = undefined;
+				}, 500);
 			}
 		};
 		registerCleanup(() => {
