@@ -331,7 +331,7 @@ export class SourcePixelCorrector {
 	//  3. **只要地面真值**：已渲染行的 coordsAtPos 是真实的客户端矩形；未渲染行的是高度图
 	//     **估算值**。没有渲染，就没有测量。
 	// 任何一道闸门不过就返回 null —— 调用方必须把 null 当作「没有可信的数字」，绝不是零。
-	private targetTopMeasurer(view: MarkdownView, cm: CmLike, targetLine1Based: number,
+	private targetTopMeasurer(view: MarkdownView, cm: CmLike, targetLine0Based: number,
 		isCurrent: () => boolean, touchBaseline: number): () => number | null {
 		const scroller = cm.scrollDOM;
 		let docVerified = false;
@@ -341,9 +341,9 @@ export class SourcePixelCorrector {
 					return null;
 				docVerified = true;
 			}
-			if (targetLine1Based + 1 > cm.state.doc.lines)
+			if (targetLine0Based + 1 > cm.state.doc.lines)
 				return null;
-			const from = cm.state.doc.line(targetLine1Based + 1).from;
+			const from = cm.state.doc.line(targetLine0Based + 1).from;
 			if (from < cm.viewport.from || from >= cm.viewport.to)
 				return null;
 			const coords = cm.coordsAtPos(from);
@@ -351,8 +351,8 @@ export class SourcePixelCorrector {
 				return null;
 			// 目标行落在原生表格 widget 里时，这个矩形报的是整块的位置：拿它算「这一行离视口顶
 			// 多远」得到的是「表格顶离视口顶多远」，纠正会把落点拽回表格顶。改到表格 DOM 里量。
-			const tableOffset = this.tableTargetOffset(cm, targetLine1Based, isCurrent, touchBaseline);
-			if (tableOffset !== null || this.tableBlockStart(cm, targetLine1Based))
+			const tableOffset = this.tableTargetOffset(cm, targetLine0Based, isCurrent, touchBaseline);
+			if (tableOffset !== null || this.tableBlockStart(cm, targetLine0Based))
 				return tableOffset;
 			return coords.top - scroller.getBoundingClientRect().top;
 		};
@@ -389,15 +389,15 @@ export class SourcePixelCorrector {
 	// 本来就共享矩形，那条启发式曾把一篇 40 行的普通笔记（列表 + 双链）判成表格，遮罩白按到
 	// 上限；而这里下到 DOM 找那张 `<table class="table-editor">` 并按 `<tr>` 量，有没有表
 	// 是确定的。
-	private tableTargetOffset(cm: CmLike, targetLine1Based: number, isCurrent: () => boolean, touchBaseline: number): number | null {
+	private tableTargetOffset(cm: CmLike, targetLine0Based: number, isCurrent: () => boolean, touchBaseline: number): number | null {
 		if (!isCurrent() || this.state.lastTouchAt > touchBaseline)
 			return null;
-		if (targetLine1Based + 1 > cm.state.doc.lines)
+		if (targetLine0Based + 1 > cm.state.doc.lines)
 			return null;
-		const block = this.tableBlockStart(cm, targetLine1Based);
+		const block = this.tableBlockStart(cm, targetLine0Based);
 		if (!block)
 			return null;
-		return this.tableRowOffset(cm, block, targetLine1Based);
+		return this.tableRowOffset(cm, block, targetLine0Based);
 	}
 
 	// 目标行落在**原生表格 widget** 里时，量出它真实的像素位置 —— 交回「相对滚动容器顶的偏移」，
@@ -411,10 +411,10 @@ export class SourcePixelCorrector {
 	// DOM 结构（Obsidian 原生渲染，实测 94 行表格）：`table.table-editor > thead > tr`（表头那一行）
 	// 加 `tbody > tr`（数据行，与 markdown 的数据行一一对应，**不含** `|---|` 分隔行）。
 	//
-	// 换算的基准是**目标行在表内第几行**。表内行号由调用方给（targetLine1Based 是全文行号，
-	// 表格起始行由 tableStartLine 从 DOM 与块的对应关系里取）。这条路径只服务「目标行确定属于
+	// 换算的基准是**目标行在表内第几行**。表内行号由调用方给（targetLine0Based 是 0 基的顶行
+	// 行号，与 st.scroll 同一套基准），表格起始行由 tableStartLine 从 DOM 与块的对应关系里取）。这条路径只服务「目标行确定属于
 	// 某张表」的场景，所以拿不到表起始行时交回 null，由调用方退回不纠正。
-	private tableRowOffset(cm: CmLike, block: { line: number; from: number; to: number }, targetLine1Based: number): number | null {
+	private tableRowOffset(cm: CmLike, block: { line: number; from: number; to: number }, targetLine0Based: number): number | null {
 		const contentDOM = cm.contentDOM;
 		if (!contentDOM)
 			return null;
@@ -433,8 +433,8 @@ export class SourcePixelCorrector {
 			const headRows = Array.from(table.querySelectorAll(':scope > thead > tr'));
 			const bodyRows = Array.from(table.querySelectorAll(':scope > tbody > tr'));
 			const spanLines = headRows.length + 1 + bodyRows.length;
-			if (targetLine1Based + 1 >= line && targetLine1Based + 1 < line + spanLines) {
-				const k = targetLine1Based + 1 - line + 1; // 表内第几行（表头为 1）
+			if (targetLine0Based + 1 >= line && targetLine0Based + 1 < line + spanLines) {
+				const k = targetLine0Based + 1 - line + 1; // 表内第几行（表头为 1）
 				let rect: DOMRect | null = null;
 				if (k === 1)
 					rect = headRows.length > 0 ? headRows[0].getBoundingClientRect() : null;
@@ -473,16 +473,16 @@ export class SourcePixelCorrector {
 	// 不必再按行施加；false = 不是表格块，调用方照旧走 landingNotInSight + applyScrollOnly。
 	async landTableTarget(
 		view: MarkdownView,
-		targetLine1Based: number,
+		targetLine0Based: number,
 		isCurrent: () => boolean,
 		touchBaseline: number,
 	): Promise<boolean> {
-		if (targetLine1Based <= 0 || !isCurrent())
+		if (targetLine0Based <= 0 || !isCurrent())
 			return false;
 		const first = this.cmOf(view);
-		if (!first || !this.tableBlockStart(first, targetLine1Based))
+		if (!first || !this.tableBlockStart(first, targetLine0Based))
 			return false; // 不是表格块：交回按行施加
-		const syncOffset = this.tableTargetOffset(first, targetLine1Based, isCurrent, touchBaseline);
+		const syncOffset = this.tableTargetOffset(first, targetLine0Based, isCurrent, touchBaseline);
 		// 已经对齐就不动，也免得进循环白等一帧。
 		if (syncOffset !== null && Math.abs(syncOffset) <= (first.defaultLineHeight || 20) / 2)
 			return true;
@@ -505,7 +505,7 @@ export class SourcePixelCorrector {
 			await nextPaint();
 			if (!isCurrent())
 				return true;
-			const offset = this.tableTargetOffset(cm, targetLine1Based, isCurrent, touchBaseline);
+			const offset = this.tableTargetOffset(cm, targetLine0Based, isCurrent, touchBaseline);
 			if (offset === null)
 				continue; // widget 还没渲染出来：下一帧再量
 			const limit = (cm.defaultLineHeight || 20) / 2;
@@ -522,7 +522,7 @@ export class SourcePixelCorrector {
 	// 目标行所在那个**整体块**的起点：起始行号与起始 pos。判据是 CM6 的块区间 —— 整体块的
 	// `from` 落在表格表头那一行上。`lineBlockAt` 不在 CmLike 里（Obsidian 的 EditorView 有它，
 	// 测试替身没有），摸不到时交回 null —— 调用方据此退回「不纠正」，绝不猜。
-	private tableBlockStart(cm: CmLike, targetLine1Based: number): { line: number; from: number; to: number } | null {
+	private tableBlockStart(cm: CmLike, targetLine0Based: number): { line: number; from: number; to: number } | null {
 		const at = (cm.state.doc as { lineAt?: (pos: number) => { number: number } }).lineAt;
 		const blockAt = (cm as unknown as { lineBlockAt?: (pos: number) => { from: number } | null }).lineBlockAt;
 		if (typeof at !== 'function' || typeof blockAt !== 'function')
@@ -530,9 +530,9 @@ export class SourcePixelCorrector {
 		// 编辑器里可能根本不是这篇（换文档途中是空的 1 行文档，或是上一篇）：line() 越界会抛
 		// RangeError，而那会把整条恢复打挂（2026-12-06 实测 "Invalid line number 63 in
 		// 1-line document"）。行号超出去 ⇒ 这里没有表格可量，交回 null。
-		if (targetLine1Based + 1 > cm.state.doc.lines)
+		if (targetLine0Based + 1 > cm.state.doc.lines)
 			return null;
-		const block = blockAt.call(cm, cm.state.doc.line(targetLine1Based + 1).from);
+		const block = blockAt.call(cm, cm.state.doc.line(targetLine0Based + 1).from);
 		if (!block)
 			return null;
 		const blockTo = (block as { to?: number }).to ?? block.from;
@@ -560,23 +560,23 @@ export class SourcePixelCorrector {
 	// 起手与 settleShortCover 同款：先推一趟测量、跨两帧，免得读到「旧文档那一页」。
 	async landingNotInSight(
 		view: MarkdownView,
-		targetLine1Based: number,
+		targetLine0Based: number,
 		isCurrent: () => boolean,
 	): Promise<boolean> {
-		if (targetLine1Based <= 0)
+		if (targetLine0Based <= 0)
 			return false;
 		const cm = this.cmOf(view);
 		if (!cm)
 			return false;
 		// 保存的那一行超出 EOF（文件在磁盘 / 同步中变了）：没有任何一行可问。
-		if (targetLine1Based + 1 > cm.state.doc.lines)
+		if (targetLine0Based + 1 > cm.state.doc.lines)
 			return false;
 		cm.requestMeasure();
 		await nextPaint();
 		await nextPaint();
 		if (!isCurrent())
 			return false;
-		const delta = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, Number.NEGATIVE_INFINITY)();
+		const delta = this.targetTopMeasurer(view, cm, targetLine0Based, isCurrent, Number.NEGATIVE_INFINITY)();
 		// 量不到 ⇒ 那一行没渲染出来，也就没在屏幕上：正常落定时它就坐在视口顶，必然已渲染。
 		// 离视口顶超过半屏 ⇒ 这绝不是「落在了第 N 行」，而是压根没过去（或在别处）。
 		const half = cm.scrollDOM.clientHeight / 2;
@@ -624,7 +624,7 @@ export class SourcePixelCorrector {
 	// **必然发生**的空窗吃掉（代价是每次 open 多约两帧，约 33ms）。
 	async settleShortCover(
 		view: MarkdownView,
-		targetLine1Based: number,
+		targetLine0Based: number,
 		isCurrent: () => boolean,
 		touchBaseline: number,
 		deadline: number,
@@ -657,11 +657,11 @@ export class SourcePixelCorrector {
 		// 目标行落在整体块（原生表格 widget）里时，coordsAtPos 报的是整块位置 —— 这里改用表格
 		// DOM 里那一行的真实像素。量不出（表格还没渲出来）就退回「只等不纠」，让 anchor 之后
 		// 那次纠正兜底。
-		const block = this.tableBlockStart(cm, targetLine1Based);
+		const block = this.tableBlockStart(cm, targetLine0Based);
 		const tableMeasure = block
-			? () => (isCurrent() && this.state.lastTouchAt <= touchBaseline ? this.tableRowOffset(cm, block, targetLine1Based) : null)
+			? () => (isCurrent() && this.state.lastTouchAt <= touchBaseline ? this.tableRowOffset(cm, block, targetLine0Based) : null)
 			: null;
-		const lineMeasure = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, touchBaseline);
+		const lineMeasure = this.targetTopMeasurer(view, cm, targetLine0Based, isCurrent, touchBaseline);
 		// 表格块先量一次定去留：量不出这一行就不是表格块，整条循环走按行纠正。
 		const usingTable = tableMeasure !== null && tableMeasure() !== null;
 		const measure = usingTable ? tableMeasure : lineMeasure;
@@ -791,7 +791,7 @@ export class SourcePixelCorrector {
 	// 更晚的触摸会中止它。
 	async settleAndHold(
 		view: MarkdownView,
-		targetLine1Based: number,
+		targetLine0Based: number,
 		isCurrent: () => boolean,
 		touchBaseline: number,
 		deadline: number,
@@ -799,7 +799,7 @@ export class SourcePixelCorrector {
 		const cm = this.cmOf(view);
 		if (!cm)
 			return;
-		const measure = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, touchBaseline);
+		const measure = this.targetTopMeasurer(view, cm, targetLine0Based, isCurrent, touchBaseline);
 		const scroller = cm.scrollDOM;
 		const lineHeight = cm.defaultLineHeight || 20;
 		const alignedLimit = lineHeight * 2;
@@ -901,7 +901,7 @@ export class SourcePixelCorrector {
 		if (!cm)
 			return;
 		const scroller = cm.scrollDOM;
-		const targetLine1Based = st.scroll;
+		const targetLine0Based = st.scroll;
 		const lineHeight = cm.defaultLineHeight || 20;
 		// 目标行落在整体块（原生表格 widget）里：coordsAtPos 报的是**整块**的位置，不能拿它
 		// 按行纠正。这条路只剩两个选择 —— 下到表格 DOM 亲自量那一行的像素（tableRowOffset），
@@ -912,9 +912,9 @@ export class SourcePixelCorrector {
 		// 表格块里这一条直接交回：它的收敛循环只认「读数稳定」，不做纠正；而表格通道的读数
 		// 会随 scrollTop 一起动，在这里循环只会白耗到 deadline。表格的落点由 settleShortCover
 		// （遮罩期内）与 relandSourcePixels（揭开后）各量一次到位。
-		if (this.tableBlockStart(cm, targetLine1Based))
+		if (this.tableBlockStart(cm, targetLine0Based))
 			return;
-		const measureDelta = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, touchBaseline);
+		const measureDelta = this.targetTopMeasurer(view, cm, targetLine0Based, isCurrent, touchBaseline);
 		// 第一阶段 —— 收敛到**真实**测量上。不做高度图的粗跳：行还没渲染时，没有任何可信的
 		// 东西可依据。什么都量不到时，主动请求一趟 CM6 测量 —— 交换后过期的高度图只有跑
 		// 一趟才变真，而 CM6 不会仅仅因为我们在轮询就去排它。
