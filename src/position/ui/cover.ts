@@ -18,20 +18,19 @@ function leafContainer(leaf: WorkspaceLeaf): HTMLElement {
 // 恢复被跳过、或走链接导航时压根不调恢复）。
 //
 // **两处用，区别只在「盖多久」**：
-//  · 活动标签页的源码注入 open（patcher.maybeCoverOpen）—— **open 一开始就盖上**，只盖到编辑器
-//    **量完**为止（目标行的偏移与视口里最后一条可见行的偏移在同一个窗口里都没离开过窗口起点，
-//    见 pixels.settleShortCover）；
+//  · 活动标签页的源码注入 open（patcher.maybeCoverOpen）—— 2026-12-07 起**不涂**，只武装
+//    闸门（`contentSwapGate`）；早先它 open 一开始就盖、盖到编辑器量完（见
+//    pixels.settleShortCover），那段短盖现在前台不跑；
 //  · 后台注入标签页的落定（background-settle 的 settleBackground）—— 视图已建好、
 //    但第一次激活之前没有任何东西替它落定，而读者看不见那个 leaf：可以盖到静默为止。
-// 阅读视图与「只有光标」的注入从不预遮。前台源码 open 也不涂：2026-12-07 用户拍板
-// 删掉遮罩开关后走第三形态 —— 只武装闸门（`contentSwapGate`），不在屏幕上涂任何东西
-// （见 cover() 的 paint 参数）。后台标签页仍用默认涂布，读者看不见。
+// 阅读视图与「只有光标」的注入从不预遮。前台源码 open 只装闸门、屏幕不涂
+// （见 cover() 的 paint 参数）；后台标签页仍用默认涂布，读者看不见。
 //
 // 一个 leaf 上那道遮罩的状态：保险定时器、它是**什么时候被读者看见的**，以及调用方给的
 // 「这篇内容到了吗」判据。遮罩**涂上**与**读者看得见**是两件事，`appliedAt` 记的是后者 ——
 // 短盖的上界与保险定时器都从它起算，而它们管的是「读者看见的空白有多长」。揭幕的**下限**不在
 // 这里：core 自己的 scroll 重落窗口是跟着内容交换走的，所以短盖自己从「第一次量到真几何」起算
-// （见 pixels.settleShortCover）。
+// （见 pixels.settleShortCover，前台已不跑）。
 interface CoverEntry {
 	timer: number;
 	// 这道遮罩**涂在屏幕上**了吗。前台源码 open 仍要有表项装 contentSwapGate

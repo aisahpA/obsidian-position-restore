@@ -87,7 +87,8 @@ const SETTLE_VERIFY_MS = 200;
 const SETTLE_HOLD_QUIET_MS = 100;
 export const SETTLE_HOLD_MAX_MS = 1250;
 
-// 前台（可见）注入 open 的「短盖」预算。**两个数的起点不同，这不是笔误**：
+// 前台（可见）注入 open 的「短盖」预算（实现保留，前台源码 open 现在不涂、不跑，
+// 见 modes.restoreInjectedSource）。**两个数的起点不同，这不是笔误**：
 //  · FLOOR —— 最早可以揭幕的时刻，**从第一次量到真几何**那一刻起算（settleShortCover 内部
 //    取的时刻）。core 自己那次重落（约 85~145ms）是跟着**内容交换**走的，而第一次量到真几何
 //    也正是在交换之后，所以这条下限永远跑在重落之后的真实地面上。
@@ -138,7 +139,7 @@ const SOURCE_COVER_WAIT_CM_MS = 400;
 // 掉了没有」，见 noteArrived）。跨文件打开时，'file-open' 与文档交换之间有一段空档：同 leaf
 // 切换的编辑器会在几百 ms 里仍握着上一个文件的内容。这段空档里的限制与编辑器无关的事一件都
 // 不能做 —— 派发到旧文档上的编辑器原语全部作废（甚至更糟：它的 scroll effect 可能在交换之后
-// 才被应用），而在旧文档上量像素会得出「已经量完了」的假结论（短盖会当场揭幕）。上限只管挡住
+// 才被应用），而在旧文档上量像素会得出「已经量完了」的假结论（旧实现里短盖会当场揭幕）。上限只管挡住
 // 「永远等不到」这一种，到点照常放行 —— 调用方那侧还有自己的检查。
 // 同一个数也是「等盖布真的盖上」那条等待的预算（modes.waitCoverApplied）—— 两者等的是同一件
 // 事（新内容到位），而那段等待不产生空白（屏幕上还是上一篇笔记，见 ui/cover.ts 的 cover()），
@@ -155,10 +156,11 @@ export interface ScreenNote {
 	data: unknown;
 }
 
-// 源码模式的像素落位：遮罩下的等待与纠正（短盖的 settleShortCover、masked 与后台标签页的
-// settleSourcePixels / settleAndHold）、揭开后的一次性离谱检查（relandSourcePixels）、
-// 移动端的自适应回读循环（relandDriftedScroll），以及「编辑器里的文档换掉了没有」那一个
-// 读数（docIdentity / noteArrived —— 遮罩什么时候动手与恢复流水线什么时候才碰编辑器，都问它）。
+// 源码模式的像素落位：等待与纠正（短盖的 settleShortCover 实现保留但前台不跑；
+// historyJumpApply 的 settleSourcePixels、后台标签页的 settleAndHold 仍在跑）、揭开后的一次性
+// 离谱检查（relandSourcePixels）、移动端的自适应回读循环（relandDriftedScroll），以及
+// 「编辑器里的文档换掉了没有」那一个读数（docIdentity / noteArrived —— 恢复流水线什么时候
+// 才碰编辑器，问它）。
 export class SourcePixelCorrector {
 	private state: PositionState;
 
@@ -507,15 +509,16 @@ export class SourcePixelCorrector {
 		return Math.abs(delta) > cm.scrollDOM.clientHeight / 2;
 	}
 
-	// 前台（可见）注入 open 的「短盖」：遮罩只盖到编辑器**量完了**为止，即同时满足
+	// 前台（可见）注入 open 的「短盖」等待：盖到编辑器**量完了**为止，即同时满足
 	//  · 下两个读数在同一个窗口里都**没离开过窗口起点**（约两帧），且
 	//  · 距第一次量到真几何已经过了 SOURCE_COVER_FLOOR_MS（跨过 core 自己那次重落）。
 	//
-	// 盖的是刚交换进来的新内容还带着估算高度的那几帧：在编辑器量完之前画出来的帧，必定被
-	// 随后的一次测量修正推动（core 的两段式落地），那一下就是读者看见的「内容自己动」（见
-	// patcher.maybeCoverOpen）。**它不纠正任何东西** —— 落点的精确纠正只有揭开后的一次性检查
-	// （relandSourcePixels）。在遮罩下纠正会把遮罩按住更久，而那段空白是读者能感觉到的代价，
-	// 于是这条路上宁可让落点由 core 自己落、由揭开后那一步兜。
+	// ⚠️ 实现保留，但前台源码 open 现在不涂也不跑（2026-12-07 用户拍板，见
+	// modes.restoreInjectedSource）：早先遮的是刚交换进来的新内容还带着估算高度的那几帧 ——
+	// 在编辑器量完之前画出来的帧，必定被随后的一次测量修正推动（core 的两段式落地），那一下
+	// 就是读者看见的「内容自己动」。后来在这段等待里加了按 `<tr>` / 超两行的精确纠偏
+	// （见下面纠正分支），真机上发现纠偏可见、且表格仍累积偏一行，于是前台整段停跑。
+	// 现在落点靠 core 注入、补施加（landingNotInSight）与揭幕后的一次性检查（relandSourcePixels）。
 	//
 	// 「不再动」要**同时**看两个读数，只看一个会漏掉读者真正看见的那种位移（2026-10-09 实测）：
 	//  1. 保存那一行相对滚动容器顶的像素偏移 —— 它管的是「落点对不对」；
@@ -636,12 +639,13 @@ export class SourcePixelCorrector {
 				await nextPaint();
 				continue;
 			}
-			// 遮罩盖着时**自己纠一次**：`delta` 是目标行相对视口顶的偏移，超过容差就是落错了
+			// **自己纠一次**：`delta` 是目标行相对视口顶的偏移，超过容差就是落错了
 			// （表格整体块里 core 的区块插值会偏出上千像素；普通行也会落错，比如 core 先把
-			// 视口停在光标那一行，保存的落点再往下几百像素）。以前这里只等不纠，纠正交给揭示
+			// 视口停在光标那一行，保存的落点再往下几百像素）。早先这里只等不纠，纠正交给揭示
 			// 后的 anchorToSettledState —— 短盖揭得快的时候，读者正好看见那一次跳动（2026-12-06
-			// 实测：40 行的笔记先显示第 5 行，遮罩揭开后跳到第 23 行）。遮罩存在的意义就是把
-			// 这种纠正藏起来，所以在这里做完，再做一次重读校验。
+			// 实测：40 行的笔记先显示第 5 行，遮罩揭开后跳到第 23 行），于是把纠正挪进遮罩里。
+			// ⚠️ 前台不涂后整段不跑（见上面 settleShortCover 的头注释）；这段纠正保留在这里，
+			// 一旦恢复调用就会在读者眼前发生。
 			{
 				const misaligned = Math.abs(delta) > misalignedLimit;
 				// 次数上限：读数不随 scrollTop 变化的场合（高度图还没换成真值）再纠也是同一个数，

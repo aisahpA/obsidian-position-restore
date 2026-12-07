@@ -33,8 +33,8 @@ const CENTER_READY_MAX_FRAMES = 3;
 
 // 各种恢复策略：分发流水线判定需要一次恢复之后，保存的位置如何被应用到
 // 一个 markdown 视图上 —— masked（在 contentEl 遮罩下）、restoreInjectedSource
-// （源码：短盖下等真几何）、landPreview（阅读：不遮，交给渲染器落），
-// 以及每一种策略最后都会走到的共享锚点。
+// （源码：不涂、只等新内容到位，落点交给 core 注入与揭幕后的兜底）、
+// landPreview（阅读：不遮，交给渲染器落），以及每一种策略最后都会走到的共享锚点。
 export class RestoreModes {
 	private state: PositionState;
 	private pixels: SourcePixelCorrector;
@@ -45,39 +45,24 @@ export class RestoreModes {
 	}
 
 	// 那些「保存的位置已被注入进 core 的 setViewState」的源码 open 的恢复：core
-	// 已经同步应用过了，这里只把落点收成最终值（一次点名了一行的跳转先请编辑器
-	// 自己居中）、在**短盖**下等编辑器给出真几何，再走共享收口 —— 记账、提示，
-	// 以及揭开之后那一次像素检查
-	// （anchorToSettledState → relandDriftedScroll → relandSourcePixels）。
+	// 已经同步应用过了，这里把落点收成最终值（一次点名了一行的跳转先请编辑器
+	// 自己居中）、等新内容真进编辑器，再走共享收口 —— 记账、提示，以及揭幕后的
+	// 那一次像素检查（anchorToSettledState → relandDriftedScroll → relandSourcePixels）。
 	//
-	// 为什么要遮（2026-10-08 两轮真机实测定的）：内容一出现就动几下的那种不稳定
-	// 躲不掉 —— 要让第一帧就落在正确的位置上，只能等编辑器量完行高；在它量完
-	// 之前画出来的帧必定被随后的一次测量推动（core 的两段式落地，实测约 85~145ms）。
-	// 想不让读者看见，只剩遮住这一条路，而遮住的代价是空白。于是取舍落在「盖多久」
-	// 上：盖到**编辑器量完为止** —— 目标行的偏移**与**视口里最后一条可见行的偏移在
-	// 同一个窗口里都没离开过窗口起点（settleShortCover），下限从**第一次量到真几何**
-	// 那一刻起算（+ SOURCE_COVER_FLOOR_MS），上界从**真正盖上**那一刻起算
-	// （SOURCE_COVER_MAX_MS）。这一段里**不做**任何落点纠正（纠正留给揭开后的一次性
-	// 检查）：在遮罩下纠正就是把遮罩按住更久，那正是更早那一版每次打开都给出一段空白
-	// （下限约 250ms）的原因。
+	// **前台源码 open 一律不涂首绘短盖**（2026-12-07 用户拍板）：早先有一道短盖，
+	// open 一开始就涂、盖到编辑器量完行高为止（目标行的偏移与视口里最后一条可见行的
+	// 偏移在同一个窗口里都没离开起点，见 settleShortCover；下限从第一次量到真几何起算，
+	// 上限从读者看得见起算）。那是 2026-10-08/09 两轮真机实测定的：core 的两段式落地
+	// （约 85~145ms）会推动刚画出来的帧，遮住就能藏掉那一下。代价是开头一段空白 ——
+	// 真机上每次打开的空白比中途的微调更难受，于是改成只装闸门、屏幕不涂，那段
+	// settleShortCover 等待随之不跑（实现与 SOURCE_COVER_* 常量保留，前台无调用者）。
+	// 后台标签页与阅读视图的遮罩不受影响（见 settleInjectedReveal、maskedRestore）。
 	//
-	// **遮罩在 open 一开始就涂上，两端一致**（2026-10-09 第十二轮之后改判）。旧写法「甲」
-	// 特意把那一次读盘留给旧画面（「别把 I/O 等待伪装成加载」），可真机上它读起来是
-	// **上一篇闪一下**：文件不在内容缓存里时这次读盘要走磁盘，那几帧屏幕上就是上一篇，接着
-	// 才白、才换新 —— 与点击快慢无关（结构性），见 ui/cover.ts 的 cover()。
-	// 但「**读者看得见**这道遮罩」的时刻两处不同：桌面上就是涂上那一刻；手机端那一刻全屏的
-	// 文件列表还盖着正文，要等新内容进视图（见 markVisible）。上界从读者看得见那一刻起算，
-	// 读盘那一段才不会把短盖的预算白吃掉。
-	//
-	// **这段等待同时是「什么时候才能碰编辑器」的闸门**（同一条判据，见 waitContentArrived）：
-	// 居中与短盖量的都是像素，而读盘那几百 ms 里编辑器握着的还是上一篇 ——
+	// **那段等待同时是「什么时候才能碰编辑器」的闸门**（同一条判据，见 waitContentArrived）：
+	// 居中与像素测量都要新文档，而读盘那几百 ms 里编辑器握着的还是上一篇 ——
 	// 'file-open' 是防抖发的，完全可能落在读盘中间。在旧文档上居中会被夹进行号范围，在旧
-	// 文档上量像素则得出「已经量完了」的假结论（旧文档的几何是稳的 ⇒ 短盖当场揭幕 ⇒
-	// 读者看到新内容出现时自己动）。手机上读盘慢，这两件事都常年发生。
-	//
-	// 没有盖布可揭时（后台清扫已经揭掉、或安全定时器到点）不等：没有要藏的东西，
-	// 等下去只是推迟锚定。从未触发 'file-open' 的后台注入标签页仍走
-	// settleInjectedReveal —— 那里读者看不见，可以盖到静默为止。
+	// 文档上量像素则得出「已经量完了」的假结论（旧文档的几何是稳的）。手机上读盘慢，
+	// 这件事常年发生。这道闸门靠 paint=false 的表项照旧武装，与涂不涂无关。
 	async restoreInjectedSource(view: MarkdownView, st: EphemeralState | undefined, isCurrent: () => boolean) {
 		const touchBaseline = this.state.lastTouchAt;
 		// 这一次 open 的两条等待共用一条预算，因为它们等的是**同一件事** —— 新内容到位：一条等
@@ -99,9 +84,9 @@ export class RestoreModes {
 			// **补一次施加** —— 这条路自己从不落位置，它假定 core 已经在 open 那一刻同步应用过
 			// （见上面的注释）。那个假定手机上会落空：core 的那一次赶在文档交换之前，换文档时
 			// scrollTop 被抹掉 ⇒ 读者停在笔记顶部，而后面没有任何一步会把他送过去 —— 居中只服务
-			// 于点名了一行的跳转，短盖只等不纠，揭幕后的兜底又因为「目标行没渲染」当场放弃。
-			// 这里是那条流水线上唯一的一次施加；盖着时读者看不见它，前台源码不涂时
-			// 这一步就可见，那正是打开时那一跳的一部分。
+			// 于点名了一行的跳转，揭幕后的兜底又因为「目标行没渲染」当场放弃。
+			// 这里是那条流水线上唯一的一次施加；前台源码不涂，这一步就可见，
+			// 那正是打开时那一跳的一部分。
 			// 判据只能按像素来（源码的 getScroll 会回显请求值），见 pixels.landingNotInSight。
 			const seed = st?.scroll ?? 0;
 			if (arrived && isCurrent() && seed > 0 && st
@@ -117,10 +102,9 @@ export class RestoreModes {
 				: undefined;
 			if (centered !== undefined && st)
 				landed = { ...st, scroll: centered };
-			// 短盖：等这道遮罩**读者看得见**（见 waitCoverApplied —— 桌面上涂上就看见；手机
-			// 端那一刻全屏列表还盖着正文，要等新内容进视图），再盖到编辑器量完为止（见上面
-			// 那段注释与 settleShortCover）。上界从**读者看得见**那一刻起算 —— 那段空白只有
-			// 「读者看得见的那一刻到揭开」。
+			// 短盖（前台已停）：前台不涂时 waitCoverApplied 立即返回 undefined，下面不跑；
+			// 只有后台标签页还盖着这个 leaf 时，才按「读者看得见」那一刻起算上界，
+			// 盖到 settleShortCover 判编辑器量完（见上面那段注释）。
 			const target = landed?.scroll;
 			const appliedAt = await this.waitCoverApplied(view, isCurrent, contentDeadline);
 			if (appliedAt !== undefined && isCurrent() && target)
@@ -133,18 +117,17 @@ export class RestoreModes {
 				);
 		} finally {
 			// 后台清扫那条路（见 background-settle）此刻可能还盖着这个 leaf：切到前台
-			// 必须把它揭掉，否则读者只能干等那道保险定时器（约 2s 的空白）。本路径自己
-			// 盖的那道遮罩也从这里出去 —— 它就是「短盖」的出口。
+			// 必须把它揭掉，否则读者只能干等那道保险定时器（约 2s 的空白）。
 			if (isCurrent())
 				this.state.cover.uncover(view.leaf);
 		}
 		await this.anchorToSettledState(view, landed, isCurrent);
 	}
 
-	// 等编辑器真的换上**这篇**笔记的内容（有界）。判据借的是遮罩那道「新内容到了吗」的闭包
-	// （patcher 在武装时装好，见 contentSwapGate）—— 两者问的是同一个问题，而那段闭包是唯一
-	// 知道「武装时屏幕上是谁」的地方，所以不另写一份。没有盖布时它恒真：没有别的笔记要等它
-	// 让位，也就没什么可等的。
+	// 等编辑器真的换上**这篇**笔记的内容（有界）。判据借的是武装时装好的 contentSwapGate
+	// （见 patcher）—— 那段闭包是唯一知道「武装时屏幕上是谁」的地方，所以不另写一份。
+	// 前台源码不涂时也照旧武装它：paint=false 只拿掉屏幕上的涂布，闸门仍在；
+	// 没有「上一篇」要等（全新 leaf / 重放）时它缺席，contentArrived() 恒真。
 	private async waitContentArrived(
 		view: MarkdownView,
 		isCurrent: () => boolean,
@@ -158,11 +141,11 @@ export class RestoreModes {
 		return this.state.cover.contentArrived(view.leaf);
 	}
 
-	// 等**读者看得见**这道盖布（有界），返回那一刻 —— 短盖的上界从它起算。盖布在 open 一开始
-	// 就涂上、两端一致，可「读者看得见」的时刻两处不同：桌面上就是涂上那一刻（于是这里第一次
-	// 循环就返回）；手机端那一刻全屏的文件列表还盖着正文，要等新内容进视图（见 ui/cover.ts 的
-	// markVisible）。这次 open 根本没有盖布（后台那条路已经揭掉了、只带光标的记录不装闸门，
-	// 前台源码又一律不涂）时返回 undefined —— 调用方于是不等待，也不盖。
+	// 等**读者看得见**这道盖布（有界），返回那一刻 —— 短盖的上界从它起算（那段短盖现在
+	// 前台已不跑，这里主要为后台标签页仍盖着的 leaf 服务）。「读者看得见」的时刻两处不同：
+	// 桌面上就是涂上那一刻（于是这里第一次循环就返回）；手机端那一刻全屏的文件列表还盖着
+	// 正文，要等新内容进视图（见 ui/cover.ts 的 markVisible）。没有盖布（后台那条路已经揭掉、
+	// 只带光标的记录不装闸门、前台源码一律不涂）时返回 undefined —— 调用方于是不等待。
 	private async waitCoverApplied(
 		view: MarkdownView,
 		isCurrent: () => boolean,
@@ -179,9 +162,9 @@ export class RestoreModes {
 
 	// 后台标签页的变体，针对一次从未触发 'file-open' 的注入 open（一个重启
 	// 恢复出来、视图**已经建好**的分屏）：落点漂得和活动标签页一模一样，但在
-	// 第一次激活之前没有任何东西去落定它。它跑遮罩下的 settle+reveal（与前台那条
-	// 短盖的差别只在两个时刻：读者看不见这里，所以**立刻**盖上，且可以盖到落点真的
-	// 静下来，也可以在遮罩下纠正 —— 见 restoreInjectedSource），但**不走**
+	// 第一次激活之前没有任何东西去落定它。它跑遮罩下的 settle+reveal —— 读者看不见
+	// 这里，所以**立刻**盖上，且可以盖到落点真的静下来，也可以在遮罩下纠正；
+	// 前台源码那条短盖已经不涂、不跑（见 restoreInjectedSource）。但**不走**
 	// anchorToSettledState —— 那个会写单槽的记录基准和 cue，而它们只属于活动
 	// leaf。
 	async settleInjectedReveal(view: MarkdownView, st: EphemeralState | undefined, isCurrent: () => boolean) {
