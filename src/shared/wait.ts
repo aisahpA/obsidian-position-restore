@@ -95,7 +95,11 @@ function isContentReady(view: MarkdownView): boolean {
 
 // setEphemeralState() 要求的那个状态，是不是视图现在报出来的状态。滚动按精确相等比较：
 // applyScroll 的落点与请求相差约 0.04 行，而 Math.round 的 ±0.5 死区能吃掉这点误差。
-// 回读不到光标视为折叠的 (0,0) 光标 —— 编辑器的默认形态 —— 于是和存下来的 (0,0) 光标算一致。
+//
+// **光标不参与落定判据，两种模式都不**：源码的保存光标现在用
+// applyCursorQuietly（cm.dispatch 的 scrollIntoView:false）静默落下，不移动视口；阅读的
+// setEphemeralState 根本不认 cursor（解包 obsidian.asar 实证）。把光标条件加回来，会让
+// 绝大多数带光标的记录永远判不出「已落定」，只白等满预算（2026-12-07 实测）。
 //
 // ⚠️ **「读不出来」算「还没落定」，不是「已经落定」**：阅读渲染器没量完时 getScroll() 报
 // null（绝不是 0，见 capture/ephemeral.ts），readEphemeralState 于是返回 undefined，这里
@@ -112,12 +116,7 @@ function isRestoreStuck(view: MarkdownView, st: EphemeralState): boolean {
 		|| (view.getMode() === 'preview' && !hasPreviewScrolled(view))
 	))
 		return false;
-	const want = st.cursor;
-	if (!want)
-		return true;
-	const got = now.cursor ?? { from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 } };
-	return want.from.line === got.from.line && want.from.ch === got.from.ch
-		&& want.to.line === got.to.line && want.to.ch === got.to.ch;
+	return true;
 }
 
 // 恢复下来的位置连续三帧没被改动后才 resolve（永远追不上的视图由上限兜住）。阅读模式要等渲染器

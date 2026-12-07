@@ -1,6 +1,9 @@
 import { MarkdownView, Platform } from 'obsidian';
 import { EphemeralState, NavEntryState } from '@/types';
-import { applyEphemeralState, readEphemeralState, remapAnchoredState, shiftNavState } from '@/position/capture/ephemeral';
+import {
+	applyCursorQuietly, applyEphemeralState, applyScrollOnly, applySourceLanding,
+	readEphemeralState, remapAnchoredState, shiftNavState,
+} from '@/position/capture/ephemeral';
 import {
 	ANCHOR_SETTLE_DELAY, CONTENT_READY_MAX_MS, delay, nextPaint, RESTORE_MASK_BUDGET_PREVIEW,
 	RESTORE_PAINT_DEADLINE, waitForContentReady, waitForRestorePainted,
@@ -88,16 +91,22 @@ export class RestoreModes {
 			// 更糟：行号会被夹进旧文档的范围，而它的滚动 effect 还可能在交换之后才被应用，
 			// 把视口甩到任意位置。落点退回按行数估的种子，那至少是确定的。
 			const arrived = await this.waitContentArrived(view, isCurrent, contentDeadline);
+			// 光标先静默落下：它不滚视口，所以早一点晚一点都不改变画面；但必须在新内容到位
+			// 之后，且**不经过 setEphemeralState**（那会重新触发 core 的 setSelection 滚动）。
+			// 带 scroll 的源码 open 不再把光标交给 core（见 patcher.buildMergedState）。
+			if (arrived && isCurrent() && st?.cursor)
+				applyCursorQuietly(view, st.cursor);
 			// **补一次施加** —— 这条路自己从不落位置，它假定 core 已经在 open 那一刻同步应用过
 			// （见上面的注释）。那个假定手机上会落空：core 的那一次赶在文档交换之前，换文档时
 			// scrollTop 被抹掉 ⇒ 读者停在笔记顶部，而后面没有任何一步会把他送过去 —— 居中只服务
 			// 于点名了一行的跳转，短盖只等不纠，揭幕后的兜底又因为「目标行没渲染」当场放弃。
-			// 这里是那条流水线上唯一的一次施加，而且**趁短盖还盖着**做，读者看不见它。
+			// 这里是那条流水线上唯一的一次施加；盖着时读者看不见它，开关关掉时这一步
+			// 就可见，那正是关掉后那一跳的一部分。
 			// 判据只能按像素来（源码的 getScroll 会回显请求值），见 pixels.landingNotInSight。
 			const seed = st?.scroll ?? 0;
 			if (arrived && isCurrent() && seed > 0 && st
 				&& await this.pixels.landingNotInSight(view, seed, isCurrent)) {
-				applyEphemeralState(view, st);
+				applyScrollOnly(view, st);
 				await nextPaint();
 			}
 			// 一次点名了一行的跳转：请编辑器自己把那一行摆到正中（与点大纲面板同一个
@@ -302,7 +311,12 @@ export class RestoreModes {
 			return;
 		}
 		await this.maskedRestore(view, st, isCurrent, () => {
-			applyEphemeralState(view, st);
+			// 源码的落点是滚动，光标静默跟上；阅读视图没有这个分岔（core 的预览
+			// setEphemeralState 本来就不认 cursor）。
+			if (view.getMode() === 'source')
+				applySourceLanding(view, st);
+			else
+				applyEphemeralState(view, st);
 			return true;
 		});
 	}

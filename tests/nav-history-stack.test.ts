@@ -2284,14 +2284,15 @@ describe('OpenPatcher —— 导航接入', () => {	it('每一次改动文件的
 
 		const result = inject(leaf, SOURCE_OPEN_A(), eState) as Record<string, unknown>;
 
-		// 我们的记录赢过原生光标，而原生光标那个槽位没了
-		expect(result).toMatchObject({ scroll: 10, cursor: RECORD.cursor });
+		// 我们的记录赢过原生光标；源码注入只带 scroll，光标留给恢复那条路静默落。
+		expect(result).toMatchObject({ scroll: 10 });
+		expect(result).not.toHaveProperty('cursor');
 		expect(state.pendingHistoryNav).toBe(false);
 		expect(state.injectedOpenLeafIds.has('leaf-1')).toBe(true);
 		// 遍历的注入同样预遮 leaf —— 空白账见 modes.ts 的 restoreInjectedSource。
 		expect(state.cover.isCovered(leaf)).toBe(true);
-		// ……而落点被交给恢复器，好让它注入的落定核验的是交给 core 的同一行。
-		expect(state.injectedLeafStates.get('leaf-1')).toMatchObject({ scroll: 10 });
+		// ……而完整落点（含光标）被交给恢复器，好让它注入的落定核验的是交给 core 的同一行。
+		expect(state.injectedLeafStates.get('leaf-1')).toMatchObject(RECORD);
 	});
 
 	it('带着目标步落点的遍历，把它盖在文件记录之上注入', () => {

@@ -136,6 +136,28 @@ describe('OpenPatcher 对「这是一次什么打开」的判定', () => {
 		expect(state.pendingOpenKind.has(leaf)).toBe(false);
 	});
 
+	it('源码注入只带 scroll —— 光标留在 injectedLeafStates 里静默落', () => {
+		// core 的源码 setEphemeralState 会先 setSelection(cursor)，CM6 顺手把视口滚到光标，
+		// 再 applyScroll(保存滚动)：光标在视口外、又离落点近时读者看见两下（2026-12-07 实测）。
+		// 光标没有丢，只是交给恢复那条路用 dispatch(scrollIntoView:false) 落。
+		const { state, leaf, inject, store } = makeHarness({ 'a.md': RECORD });
+		const result = inject(leaf, SOURCE_OPEN_A(), undefined) as Record<string, unknown>;
+
+		expect(result).toMatchObject({ scroll: 10 });
+		expect(result).not.toHaveProperty('cursor');
+		// 普通源码 open 的恢复从 store 读完整记录（只有历史遍历才另存 injectedLeafStates），
+		// 光标还在那儿，交给恢复那条路静默落。
+		expect(store.read('leaf-1', 'a.md')).toMatchObject(RECORD);
+	});
+
+	it('只有光标的记录仍按原生注入 —— 没有落点时露出光标就是恢复的目的', () => {
+		const { leaf, inject } = makeHarness({ 'a.md': { cursor: RECORD.cursor } });
+		const result = inject(leaf, SOURCE_OPEN_A(), undefined) as Record<string, unknown>;
+
+		expect(result).toMatchObject({ cursor: RECORD.cursor });
+		expect(result).not.toHaveProperty('scroll');
+	});
+
 	it('编辑器里还是上一篇笔记时也当场遮上 —— 读盘那段不再留给旧画面', () => {
 		const containerEl = document.createElement('div');
 		const viewContent = document.createElement('div');

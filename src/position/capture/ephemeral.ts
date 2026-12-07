@@ -258,3 +258,48 @@ export function applyEphemeralState(view: MarkdownView, state: EphemeralState) {
 	if (Object.keys(stateToApply).length > 0)
 		view.setEphemeralState(stateToApply);
 }
+
+// 只送滚动那一半：源码恢复里光标另走静默通道（见 applyCursorQuietly），再把它交给
+// setEphemeralState 会重新触发 core 的 setSelection 滚动。
+export function applyScrollOnly(view: MarkdownView, state: EphemeralState) {
+	if ((state.scroll ?? 0) > 0)
+		view.setEphemeralState({ scroll: state.scroll });
+}
+
+// 静默落光标：core 的源码 setEphemeralState 先 setSelection(cursor)，CM6 会顺手把视口滚到
+// 光标，再 applyScroll(保存滚动) —— 两者隔得近时读者看见「先光标、后滚动」两下（2026-12-07
+// 实测）。恢复最重要的是滚动位置，所以带 scroll 的恢复把光标改成一次不滚视口的 dispatch。
+// 只有光标的记录不在这里：没有保存滚动时，露出光标正是要的落点，仍交给 core 原生处理。
+interface QuietCursorCm {
+	state: { doc: { lines: number; line(n: number): { from: number; to: number } } };
+	dispatch(spec: { selection: { anchor: number; head: number }; scrollIntoView: boolean }): void;
+}
+
+export function applyCursorQuietly(view: MarkdownView, cursor: EphemeralState['cursor']) {
+	if (!cursor)
+		return;
+	const editor = view.editor as unknown as { cm?: QuietCursorCm; cm6?: QuietCursorCm };
+	const cm = editor.cm ?? editor.cm6;
+	if (!cm)
+		return;
+	const offsetOf = (pos: { line: number; ch: number }) => {
+		const line = Math.max(0, Math.min(cm.state.doc.lines - 1, pos.line));
+		const info = cm.state.doc.line(line + 1);
+		return Math.max(info.from, Math.min(info.to, info.from + Math.max(0, pos.ch)));
+	};
+	cm.dispatch({
+		selection: { anchor: offsetOf(cursor.from), head: offsetOf(cursor.to) },
+		scrollIntoView: false,
+	});
+}
+
+// 绕过 setViewState 的源码 open 用的施加：有滚动时只让 core 落滚动，光标静默跟上；
+// 没有滚动时退回原生（那次滚动正是要露出的光标）。
+export function applySourceLanding(view: MarkdownView, state: EphemeralState) {
+	if ((state.scroll ?? 0) <= 0) {
+		applyEphemeralState(view, state);
+		return;
+	}
+	applyScrollOnly(view, state);
+	applyCursorQuietly(view, state.cursor);
+}

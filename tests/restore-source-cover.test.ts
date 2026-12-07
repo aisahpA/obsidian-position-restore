@@ -369,7 +369,7 @@ function makeCm(feed: {
 			doc: {
 				lines: 200,
 				length: 1,
-				line: (n: number) => ({ from: (n - 1) * 10 }),
+				line: (n: number) => ({ from: (n - 1) * 10, to: n * 10 }),
 				toString: () => 'x',
 			},
 		},
@@ -382,6 +382,7 @@ function makeCm(feed: {
 		posAtCoords: () => 150,
 		coordsAtPos: (pos: number) => ({ top: pos === 100 ? feed.top() : bottom() }),
 		requestMeasure: () => undefined,
+		dispatch: vi.fn(),
 		defaultLineHeight: 20,
 	};
 }
@@ -769,5 +770,22 @@ describe('注入的落点没真的过去时补一次施加', () => {
 		// 短盖等的目标仍是那一行：补施加不改变落点，它只是让落点真的发生。
 		expect(settle).toHaveBeenCalledTimes(1);
 		expect(settle.mock.calls[0][1]).toBe(RECORD.scroll);
+	});
+
+	it('光标静默落：不再塞进 setEphemeralState，dispatch 明确关掉 scrollIntoView', async () => {
+		// core 的 setSelection 会把视口滚到光标，再来一次 applyScroll 就成了「先光标、后滚动」
+		// 两下（2026-12-07 实测）。源码恢复因此只把 scroll 交给 setEphemeralState，光标由
+		// CM6 的 dispatch 静默落下；这条只钉接线，不碰 core。
+		const { run, view, apply } = startInjected({ top: () => 900, rendered: () => true });
+		const cm = (view.editor as unknown as { cm: { dispatch: ReturnType<typeof vi.fn> } }).cm;
+
+		await run(RECORD);
+
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(apply).toHaveBeenCalledWith({ scroll: RECORD.scroll });
+		expect(cm.dispatch).toHaveBeenCalledWith({
+			selection: { anchor: 100, head: 100 },
+			scrollIntoView: false,
+		});
 	});
 });

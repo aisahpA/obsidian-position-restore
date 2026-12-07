@@ -236,7 +236,7 @@ export class OpenPatcher {
 				const st = navLanding ?? this.store.read(leafId, filePath);
 				if (st && ((st.scroll ?? 0) > 0 || st.cursor)) {
 					const isSource = this.isSourceModeOpen(leaf, viewState);
-					const merged = this.buildMergedState(st);
+					const merged = this.buildMergedState(st, isSource);
 					// **只遮源码模式**，且只遮带 scroll 的注入。阅读视图的首绘要异步渲染，
 					// 大笔记跨文件打开能到 2~3 秒；把这段渲染期遮住就是一整片空白。而阅读
 					// 模式的落点本来就有 core 自己的渲染流水线接着（注入的 `{scroll}` 走
@@ -246,7 +246,13 @@ export class OpenPatcher {
 					this.state.injectedOpenLeafIds.add(leafId);
 					this.state.injectedLeafStates.set(leafId, st);
 					this.state.handledLeafIdMap.set(leafId, filePath);
-					return { ...eState, ...merged };
+					// 源码只让保存的 scroll 顶上来：原生 eState 带的光标会重新触发 core 的
+					// setSelection 滚动，让「先光标、后滚动」那两下回来。光标仍完整保存在
+					// injectedLeafStates，由恢复那条路静默落。
+					const passed = { ...(eState ?? {}) };
+					if (isSource)
+						delete passed.cursor;
+					return { ...passed, ...merged };
 				}
 			}
 			this.state.handledLeafIdMap.set(leafId, filePath);
@@ -279,7 +285,7 @@ export class OpenPatcher {
 		// 同一个文件开在两个标签页，重启后每个标签页必须恢复各自的位置。
 		const st = this.store.read(leafId, filePath);
 
-		const merged = this.buildMergedState(st);
+		const merged = this.buildMergedState(st, true);
 		if (merged.scroll === undefined && merged.cursor === undefined)
 			return eState;
 
@@ -299,7 +305,10 @@ export class OpenPatcher {
 		if (isReplay && !(
 			!!eState
 			&& (eState.scroll ?? 0) === (merged.scroll ?? 0)
-			&& (eState.cursor?.from.line ?? -1) === (merged.cursor?.from.line ?? -1)
+			// 源码注入已经不带 cursor（见 buildMergedState），回放的 eState 里有没有
+			// 都改不了这次恢复：只在我们真的注入了光标时才比对它。
+			&& (merged.cursor === undefined
+				|| (eState.cursor?.from.line ?? -1) === (merged.cursor.from.line ?? -1))
 		) && !replayIsEmptyRebuild)
 			return eState;
 
@@ -314,7 +323,10 @@ export class OpenPatcher {
 		this.state.injectedOpenLeafIds.add(leafId);
 		this.state.handledLeafIdMap.set(leafId, filePath);
 
-		return { ...merged, ...eState };
+		// 回放的 eState 可能带着 core 自己缓存的光标；同样不许它绕过静默通道。
+		const passed = { ...(eState ?? {}) };
+		delete passed.cursor;
+		return { ...merged, ...passed };
 	}
 
 	// 这个 leaf 上每一次内容变更都会顶掉它先前那次 open 的账本，markdown 与
@@ -380,11 +392,18 @@ export class OpenPatcher {
 
 	// 注入形式只有一个来源：保存的位置。没有记录就什么都不注入 —— 笔记按 Obsidian
 	// 自己的默认位置打开（顶部）。
-	private buildMergedState(st: EphemeralState | undefined): Partial<EphemeralState> {
+	//
+	// 源码 open **只注入 scroll**：core 的 setEphemeralState 会先 setSelection(cursor)，CM6
+	// 顺手把视口滚到光标，再 applyScroll(保存滚动) —— 光标在视口外、又离落点近时，读者看见
+	// 「先光标、后滚动」两下（2026-12-07 实测）。光标仍完整留在 injectedLeafStates，由
+	// restoreInjectedSource 在内容到位后用 cm.dispatch(scrollIntoView:false) 静默落下；滚动
+	// 位置才是恢复的主角。阅读 open 照旧带 cursor（core 的预览 setEphemeralState 根本不认它）。
+	private buildMergedState(st: EphemeralState | undefined, source: boolean): Partial<EphemeralState> {
 		const merged: Partial<EphemeralState> = {};
 		if (st) {
 			if ((st.scroll ?? 0) > 0) merged.scroll = st.scroll;
-			if (st.cursor) merged.cursor = st.cursor;
+			// 只有光标的记录仍交给 core：没有保存滚动时，露出光标就是这次恢复的目的。
+			if (st.cursor && (!source || merged.scroll === undefined)) merged.cursor = st.cursor;
 		}
 		return merged;
 	}

@@ -1,23 +1,23 @@
-// 阅读恢复的揭幕判据：遮罩要盖到「确认真的落定」为止，而不是盖到某个固定时刻。
-// 四条各钉一件事（前三条是单元语义，后一条是那次真机回报的回归）：
-//  - 没落定就一直等、一直重施加，撑满整个预算才收手；
+// 阅读恢复的揭幕判据与短遮罩：预算内没落定就补施加，到点必揭；揭幕后还有有界补落。
+// 前三条钉住 waitForRestorePainted 的单元语义：
+//  - 没落定就补一次，撑满预算才收手；
 //  - 落在目标上就提前收手，一次都不重贴；
 //  - **回读答不出来**（阅读渲染器还没量完，`getScroll()` 报 null）算「还没落定」，
 //    绝不是「已经落定」—— 把它当落定，遮罩就会在渲染中途揭开。
-// 以及预算必须按模式分：阅读那份要盖住分趟渲染，源码那 600ms 盖不住稍微大一点的
-// 笔记（读者先看见顶部，随后才被排进渲染器队列的那次施加拽走）。
+// 后两组钉住 2026-12-07 的真机改判：阅读遮罩 400ms 且不受 `restoreOpenCover` 管；
+// 渲染器迟迟不落时揭幕后按 200ms × 3 次补发，用户一碰就停。
 //
 // 另外钉死遮罩的**总时长就是一条预算**：内容就绪与揭幕确认共享它。
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MarkdownView, type WorkspaceLeaf } from 'obsidian';
 
 import {
 	RESTORE_MASK_BUDGET_PREVIEW,
-	RESTORE_PAINT_DEADLINE,
 	waitForRestorePainted,
 } from '@/shared/wait';
 import { RestoreModes } from '@/position/restore/modes';
+import { SourcePixelCorrector } from '@/position/restore/pixels';
 import { PositionState } from '@/position/state';
 import { DEFAULT_SETTINGS } from '@/types';
 
@@ -37,7 +37,7 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 // 一个阅读模式的替身：contentEl（遮罩落在它身上）、containerEl 里挂着渲染器就绪
 // 所需的 sizer 与滚动容器。`report()` 就是渲染器的嘴 —— 传 null 表示它还没量完
 // （`getScroll()` 报 null），传数字表示它现在报这个位置。
-function makePreviewView(leafId = 'leaf-1') {
+function makePreviewView(leafId = 'leaf-1', cursor?: { line: number; ch: number }) {
 	const contentEl = document.createElement('div');
 	const containerEl = document.createElement('div');
 	const sizer = document.createElement('div');
@@ -62,7 +62,7 @@ function makePreviewView(leafId = 'leaf-1') {
 		data: 'x',
 		contentEl,
 		containerEl,
-		editor: { getCursor: () => undefined },
+		editor: { getCursor: () => cursor },
 		setEphemeralState: (s: Record<string, unknown>) => {
 			applies.push((s.scroll as number) ?? 0);
 		},
@@ -114,33 +114,66 @@ describe('waitForRestorePainted 的等待语义', () => {
 		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(180);
 		expect(p.applies).toEqual([]);
 	});
+
+	it('光标对不上也算落定 —— 两种模式都不再拿它当判据', async () => {
+		// 源码的光标改成静默落（不滚视口），阅读的 setEphemeralState 根本不认 cursor。
+		// 旧判据要求光标回读匹配，于是带光标的记录永远等满预算，哪怕滚动早就到了。
+		const p = makePreviewView('leaf-1', { line: 0, ch: 0 });
+		p.report(10);
+
+		const startedAt = Date.now();
+		await waitForRestorePainted(p.view, {
+			scroll: 10,
+			cursor: { from: { line: 7, ch: 3 }, to: { line: 7, ch: 3 } },
+		}, () => true, RESTORE_MASK_BUDGET_PREVIEW);
+
+		expect(Date.now() - startedAt).toBeLessThan(300);
+		expect(p.applies).toEqual([]);
+	});
 });
 
-describe('阅读的遮罩盖到什么时候', () => {
-	it('源码那份预算过后仍然遮着，直到渲染器真的落得下去', async () => {
+describe('阅读视图的短遮罩不受开关管', () => {
+	// 只测遮罩与等待：共享收口那条路会写活动 leaf 的账本与提示，不属于这里。
+	async function runWith(settings = DEFAULT_SETTINGS, reported: number | null = 0) {
 		const p = makePreviewView();
-		const state = new PositionState(DEFAULT_SETTINGS);
-		// 只测遮罩与等待：共享收口那条路会写活动 leaf 的账本与提示，不属于这里。
+		const state = new PositionState(settings);
 		state.noAnchorLeafIds.add('leaf-1');
 		const modes = new RestoreModes(state);
+		const pixels = (modes as unknown as {
+			pixels: { settleSourcePixels: () => Promise<void> };
+		}).pixels;
+		const settle = vi.spyOn(pixels, 'settleSourcePixels').mockResolvedValue(undefined);
 
-		p.report(0); // 此刻还在顶部：渲染器分趟跑着
+		p.report(reported);
 		const startedAt = Date.now();
 		const restore = modes.maskedRestoreSt(p.view, { scroll: 10 }, () => true);
-		// 渲染器把目标行量出来、真落下去的时刻 —— 故意排在源码那 600ms 之后。
-		window.setTimeout(() => p.report(10), RESTORE_PAINT_DEADLINE + 250);
-
-		await wait(RESTORE_PAINT_DEADLINE + 100);
-		expect(p.view.contentEl.style.opacity).toBe('0');
-
+		await wait(40);
+		const during = p.view.contentEl.style.opacity;
 		await restore;
+		return { p, settle, elapsed: Date.now() - startedAt, during };
+	}
+
+	it('出厂默认关也涂 400ms 短盖，揭幕后位置仍施加', async () => {
+		const { p, settle, elapsed, during } = await runWith();
+
+		expect(during).toBe('0');
 		expect(p.view.contentEl.style.opacity).toBe('');
-		expect(p.scroller.scrollTop).toBe(10);
-		// 落定了就揭，不等满预算。
-		expect(Date.now() - startedAt).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW);
+		// apply() 一次 + 遮罩里补施加一次；不跑源码那套像素纠正。
+		expect(p.applies).toEqual([10, 10]);
+		expect(settle).not.toHaveBeenCalled();
+		expect(elapsed).toBeGreaterThanOrEqual(RESTORE_MASK_BUDGET_PREVIEW - 100);
+		expect(elapsed).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW + 400);
 	});
 
-	it('内容就绪与揭幕确认共享一条预算，不各算各的', async () => {
+	it('开关开着也不延长阅读遮罩，仍按同一条预算收手', async () => {
+		const { p, elapsed, during } = await runWith({ ...DEFAULT_SETTINGS, restoreOpenCover: true });
+
+		expect(during).toBe('0');
+		expect(p.view.contentEl.style.opacity).toBe('');
+		expect(elapsed).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW + 400);
+	});
+
+	it('内容就绪与揭幕确认仍共享一条预算，不另起一段等待', async () => {
 		const p = makePreviewView();
 		const state = new PositionState(DEFAULT_SETTINGS);
 		state.noAnchorLeafIds.add('leaf-1');
