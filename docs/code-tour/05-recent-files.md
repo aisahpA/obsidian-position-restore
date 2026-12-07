@@ -28,7 +28,7 @@
 - [`NavPlaces`](/src/recent-files/places.ts#L175)、[`cap`](/src/recent-files/places.ts#L151)、[`trim`](/src/recent-files/places.ts#L711)、
   [`remember`](/src/recent-files/places.ts#L294)（降级就在这里）、[`pruneExcluded`](/src/recent-files/places.ts#L515)、[`travelToHeading`](/src/recent-files/places.ts#L458)。
 - [`RecentFilesBrowser`](/src/recent-files/browser/body.ts#L92)：[`mount`](/src/recent-files/browser/body.ts#L142)、[`render`](/src/recent-files/browser/body.ts#L268)、
-  [`contextRow`](/src/recent-files/browser/body.ts#L525)。
+  [`contextRow`](/src/recent-files/browser/body.ts#L536)。
 - [`ArrowBar`](/src/recent-files/browser/arrows.ts#L62)：[`refresh`](/src/recent-files/browser/arrows.ts#L90)、[`press`](/src/recent-files/browser/arrows.ts#L100)。
 - [`RowPreview`](/src/recent-files/browser/row-preview.ts#L28)：[`hoverRow`](/src/recent-files/browser/row-preview.ts#L53)、[`askFor`](/src/recent-files/browser/row-preview.ts#L126)、
   [`subpathHeading`](/src/recent-files/browser/row-preview.ts#L160)。
@@ -93,7 +93,7 @@ list.hoverAt → preview.hoverRow → hit ? hit.line : (wantsLine? d.lineIndex :
 若该行命中规则，当场 `dropRow`，返回的 `UnpinOutcome` 带回 `reason`（system/folder/image/property）
 与原 `place`。读者早忘了自己立过的规则、会把消失读成删除，所以前后各补一条线索：右键菜单先问
 [`wouldUnpinDrop`](/src/recent-files/places.ts#L393)，命中时这一项写作「取消置顶并移出列表」并
-`setWarning(true)`（`body.ts` 的 `pinItems`）；点下去行照走，[`explainUnpinDrop`](/src/recent-files/browser/body.ts#L642)
+`setWarning(true)`（`body.ts` 的 `pinItems`）；点下去行照走，[`explainUnpinDrop`](/src/recent-files/browser/body.ts#L653)
 弹一条提示念出命中的规则名、挂「撤销」按钮，撤销调幂等的 [`restorePinned`](/src/recent-files/places.ts#L400)
 把条目和钉原样放回。`system` 类（.trash、配置目录）不是读者立的规则，提示只说结果、不报名字
 （`excludedRuleLabel`）。提示只活 `UNPIN_UNDO_NOTICE_MS` = 8000（`browser/constants.ts`）：比 app
