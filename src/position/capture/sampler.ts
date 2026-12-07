@@ -6,6 +6,7 @@ import { isEphemeralStatesEquals, isCursorStatesEqual } from '@/shared/ephemeral
 import { ExclusionChecker } from '@/position/policy/exclusion';
 import { frontmatterDecisionFor } from '@/position/policy/frontmatter';
 import { PositionState } from '@/position/state';
+import { readOpenScroll } from './open-scroll';
 import type { NavFunnel } from '@/nav/funnel';
 
 // 为共享的 PositionState 基线与位置 store 记录光标 / 滚动位置的变化。两路输入喂 store：
@@ -288,29 +289,44 @@ export class Sampler {
 	flushOnLeave(view: MarkdownView, filePath: string, st: EphemeralState): void {
 		if (this.state.isRestoringFile())
 			return;
-		// 与 open 落下来的位置一样，就说明读者没动过视口，写进去的只会是 core 的选择
+		// 与**落定后**的视口相差不超过 1 像素，就说明读者没动过，写进去的只会是 core 的选择
 		// （见 openedAtOf）。
+		//
+		// 比像素、不比行号：`st.scroll` 是量化过的**行号**，基准是**像素**。这一对单位曾经不同
+		// （`st.scroll === openedAt` 永远不成立），守卫从加上那天起一次都没拦住过；而只修单位
+		// 也不够 —— 表格里的兜底纠正已经把 scrollTop 从 core 停的地方挪开了，于是它答「读者
+		// 动过」，把插值出来的行号写进库，下一轮再从那个更小的行号出发。所以基准由恢复落定
+		// 那一刻改写（见 open-scroll），这里才比得出「没动过」。
+		//
+		// 摸不到滚动容器（阅读视图没有 cm）时无从比较，照旧写。
 		const openedAt = this.openedAtOf(view);
-		if (st.scroll !== undefined && openedAt !== null && st.scroll === openedAt)
+		const top = this.scrollTopOf(view);
+		if (openedAt !== null && top !== null && Math.abs(top - openedAt) <= 1)
 			return;
 		if (this.exclusions.shouldSkipRecording(view))
 			return;
 		this.store.write(this.state.leafId(view.leaf), filePath, st);
 	}
 
-	// 这个视图"是"被这次 open 落到的那个 scrollTop —— 记在 leaf 的 transient 上（patcher 的
-	// setViewState 包装器每次 open 先写）。读不到时返回 null（无从判断，放行）。
+	// 这个视图「是」被这次 open 落到的那个像素 —— 记在 leaf 的 transient 上，写方见
+	// open-scroll。读不到时返回 null（无从判断，放行）。
 	//
-	// 为什么要有它：`hasUserIntent` 只回答"最近两秒有没有过输入"，而**点文件那一下点击本身
+	// 为什么要有它：`hasUserIntent` 只回答「最近两秒有没有过输入」，而**点文件那一下点击本身
 	// 就是一次输入** —— core 换文件时甩出的程序化滚动于是被当成读者的滚动。2026-12-06 实测：
 	// 同一篇表格笔记切来切去，每次都是从上一篇的位置往下挪一行，记录也跟着一行行往下掉。
-	// 两个写者各自需要一个"这不是读者干的"证据：
+	// 两个写者各自需要一个「这不是读者干的」证据：
 	//  · flushOnLeave：走那一刻 core 已经把 scrollTop 涂成了新文稿的位置，若它与 open 落下的
 	//    一致，说明读者什么也没动，写进去的只会是 core 的选择；
-	//  · onScrollCapture：那道 scroll 事件不是"从别处滚来的"，而是 open 本身涂出来的。
+	//  · onScrollCapture：那道 scroll 事件不是「从别处滚来的」，而是 open 本身涂出来的。
 	private openedAtOf(view: MarkdownView): number | null {
-		const holder = view.leaf as unknown as { __prOpenScroll?: number };
-		return typeof holder.__prOpenScroll === 'number' ? holder.__prOpenScroll : null;
+		return readOpenScroll(view.leaf);
+	}
+
+	// 源码编辑器滚动容器此刻的 scrollTop；摸不到容器（阅读视图）时返回 null。
+	private scrollTopOf(view: MarkdownView): number | null {
+		const cm = (view.editor as unknown as { cm?: { scrollDOM?: { scrollTop?: number } } })?.cm;
+		const top = cm?.scrollDOM?.scrollTop;
+		return typeof top === 'number' ? top : null;
 	}
 
 	// 采集每个窗格的滚动，那是轮询看不到的。挂在 workspace 根上、捕获阶段，好把任何嵌套滚动容器

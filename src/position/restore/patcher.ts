@@ -3,6 +3,7 @@ import { EphemeralState, PluginSettings } from '@/types';
 import { PositionStore } from '@/position/storage/position-store';
 import { PositionState, OpenKind, LANDING_ABSORB_MS } from '@/position/state';
 import { readNavEntryState } from '@/position/capture/ephemeral';
+import { writeOpenScroll } from '@/position/capture/open-scroll';
 import type { NavFunnel } from '@/nav/funnel';
 import { stripLinkAlias } from '@/nav/entry';
 import { isMainAreaLeaf, isPopoverLeaf } from '@/shared/leaf';
@@ -92,12 +93,11 @@ export class OpenPatcher {
 			};
 		};
 		// core 在这次 open 里把 scrollTop 写成的值 —— 采集要拿它判断「这一次滚动是不是 open 自己
-		// 涂的」（见 sampler.openedAtOf）。每次 open 覆盖一次：上一次的旧值留着会让读者回到同一
-		// 位置的那次滚动被当成 open 涂的而漏记。
+		// 涂的」（见 open-scroll 与 sampler.openedAtOf）。每次 open 覆盖一次：上一次的旧值留着会让
+		// 读者回到同一位置的那次滚动被当成 open 涂的而漏记。
 		const recordOpenScroll = (leaf: WorkspaceLeaf) => {
-			const holder = leaf as unknown as { __prOpenScroll?: number };
 			const cm = (leaf.view as { editor?: { cm?: { scrollDOM?: { scrollTop?: number } } } }).editor?.cm;
-			holder.__prOpenScroll = cm?.scrollDOM ? cm.scrollDOM.scrollTop : undefined;
+			writeOpenScroll(leaf, cm?.scrollDOM ? cm.scrollDOM.scrollTop : undefined);
 		};
 		leafProto.setViewState = function (this: WorkspaceLeaf, viewState: OpenViewState, eState?: OpenEphemeralState) {
 			// 在**任何**一次 open 之前记下这个 leaf 屏幕上是谁 —— 不只是注入那条路。普通切文件

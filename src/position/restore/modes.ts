@@ -9,6 +9,7 @@ import {
 	RESTORE_PAINT_DEADLINE, waitForContentReady, waitForRestorePainted,
 } from '@/shared/wait';
 import { PositionState } from '@/position/state';
+import { writeOpenScroll } from '@/position/capture/open-scroll';
 import { DOC_READY_MAX_MS, SETTLE_HOLD_MAX_MS, SETTLE_MAX_MS, SOURCE_COVER_MAX_MS, SourcePixelCorrector } from './pixels';
 
 // 一个被走过的行的标记，最多等它的落点多长时间：远超过任何一次 open 加上落定，
@@ -509,6 +510,11 @@ export class RestoreModes {
 			await this.pixels.relandDriftedScroll(view, st, isCurrent);
 		if (isCurrent()) {
 			const read = readEphemeralState(view);
+			const top = this.pixels.scrollTopOf(view);
+			// 把「读者从这里接管视口」钉成**落定后**的像素（见 open-scroll）：上面那次兜底纠正
+			// 已经把视口从 core 停的地方挪开了，不更新基准，采集侧那道「读者没动过」的门就会把
+			// 这次挪动读成读者的滚动 —— 表格里每轮切回都往上挪一行，就是这么被写进库的。
+			writeOpenScroll(view.leaf, top);
 			this.state.lastEphemeralState = read ?? st;
 			this.state.lastAnchorAt = Date.now();
 			// 先取标出来的那一行 —— 这个名字同时是面包屑的锚（见下面的 cue.show）：一次点名了
