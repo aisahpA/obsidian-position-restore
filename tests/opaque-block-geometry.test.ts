@@ -119,13 +119,24 @@ describe('整体块里的行级几何不可信 —— 不拽视口', () => {
 		vi.useRealTimers();
 	});
 
-	it('目标行在表格 widget 里时，揭开后的一次性纠正不动视口', async () => {
-		// 视口此刻停在 1562.5（core 的 applyScroll 已经落对了）。若纠正照旧按读数算，它会把
-		// 视口拽到 220 —— 正是用户报的「一下被拽到表格最上面之上那行」。
+	it('目标行在表格 widget 里时，纠正只按 <tr> 真像素，不拽回整块顶', async () => {
+		// 视口停在 1562.5。整块矩形报的是块顶（220），按它纠正就会把视口拽到 220 —— 正是用户
+		// 报的「一下被拽到表格最上面之上那行」。目标行（0 基第 50 行 = 表内第 44 个数据行）的
+		// DOM 真顶是 1540，纠正只许对到 1540 —— 表格块的门槛是半行（12px），22.5px 的偏差算没
+		// 对齐（2026-12-07 起；此前半屏死区把它放过了）。
 		const { pixels, view, scrollDOM } = makeHarness();
 		void pixels.relandDriftedScroll(view, { scroll: 50 }, () => true);
 		await vi.advanceTimersByTimeAsync(500);
-		expect(scrollDOM.scrollTop).toBe(1562.5);
+		expect(scrollDOM.scrollTop).toBe(1540);
+	});
+
+	it('表格块里的偏差在半行以内时不动视口', async () => {
+		// 起手就落在目标行的真顶上：半行死区必须放过它，否则每次切回都会挪一下，累积成
+		// 2026-12-06 那条「每次切回偏一行」。
+		const { pixels, view, scrollDOM } = makeHarness({ scrollTop: 1540 });
+		void pixels.relandDriftedScroll(view, { scroll: 50 }, () => true);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(scrollDOM.scrollTop).toBe(1540);
 	});
 
 	it('目标行落在普通行里时，纠正照旧生效', async () => {
@@ -238,5 +249,58 @@ describe('表格 widget 里的行按 DOM 量（tableRowOffset）', () => {
 		const pixels = new SourcePixelCorrector(new PositionState(DEFAULT_SETTINGS));
 		// 块起点 pos 是 55，但文档里第 6 行的 pos 也是 55；换成不同块起点行对不上。
 		expect(call(pixels, cm, { line: 40, from: 9000, to: 10000 }, 55)).toBeNull();
+	});
+});
+
+describe('表格块在补施加那一步就落地（landTableTarget）', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('core 把块底贴到视口底时，按 <tr> 一次落到目标行', async () => {
+		// 视口停在块底附近（3000），目标行的 DOM 真顶在 1540 —— 必须一次落到位，而不是等
+		// anchor 之后那次纠正（那一下是读者看得见的跳动）。
+		const { pixels, view, scrollDOM } = makeHarness({ scrollTop: 3000 });
+		const done = pixels.landTableTarget(view, 50, () => true, 0);
+		await vi.advanceTimersByTimeAsync(200);
+		await expect(done).resolves.toBe(true);
+		expect(scrollDOM.scrollTop).toBe(1540);
+	});
+
+	it('表格已经渲染时，调用那一刻就落（不等帧，才藏得住那一下）', async () => {
+		// 同步那一段必须在第一个 await 之前跑完：调用返回、还没推进时钟，scrollTop 就该变了 ——
+		// 这正是「赶在同一帧 paint 之前」的可测形状。
+		const { pixels, view, scrollDOM } = makeHarness({ scrollTop: 3000 });
+		const done = pixels.landTableTarget(view, 50, () => true, 0);
+		expect(scrollDOM.scrollTop).toBe(1540);
+		await vi.advanceTimersByTimeAsync(200);
+		await expect(done).resolves.toBe(true);
+	});
+
+	it('已经对齐（半行以内）时不动视口', async () => {
+		const { pixels, view, scrollDOM } = makeHarness({ scrollTop: 1540 });
+		const done = pixels.landTableTarget(view, 50, () => true, 0);
+		await vi.advanceTimersByTimeAsync(200);
+		await expect(done).resolves.toBe(true);
+		expect(scrollDOM.scrollTop).toBe(1540);
+	});
+
+	it('目标行不在整体块里时交回 false，让调用方走按行施加', async () => {
+		const { pixels, view, scrollDOM } = makeHarness({ block: false });
+		await expect(pixels.landTableTarget(view, 50, () => true, 0)).resolves.toBe(false);
+		expect(scrollDOM.scrollTop).toBe(1562.5);
+	});
+
+	it('读者已接管视口时不动，也不再按行施加', async () => {
+		// 触摸比这次 open 的基准新 ⇒ 视口归读者，纠正器必须让开。
+		const { pixels, view, scrollDOM, state } = makeHarness({ scrollTop: 3000 });
+		state.lastTouchAt = 1000;
+		const done = pixels.landTableTarget(view, 50, () => true, 999);
+		await vi.advanceTimersByTimeAsync(200);
+		await expect(done).resolves.toBe(true);
+		expect(scrollDOM.scrollTop).toBe(3000);
 	});
 });

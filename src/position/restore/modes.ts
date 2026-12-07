@@ -86,13 +86,18 @@ export class RestoreModes {
 			// scrollTop 被抹掉 ⇒ 读者停在笔记顶部，而后面没有任何一步会把他送过去 —— 居中只服务
 			// 于点名了一行的跳转，揭幕后的兜底又因为「目标行没渲染」当场放弃。
 			// 这里是那条流水线上唯一的一次施加；前台源码不涂，这一步就可见，
-			// 那正是打开时那一跳的一部分。
+			// 那正是打开时那一跳的一部分（表格块已由 landTableTarget 提前落掉）。
 			// 判据只能按像素来（源码的 getScroll 会回显请求值），见 pixels.landingNotInSight。
 			const seed = st?.scroll ?? 0;
-			if (arrived && isCurrent() && seed > 0 && st
-				&& await this.pixels.landingNotInSight(view, seed, isCurrent)) {
-				applyScrollOnly(view, st);
-				await nextPaint();
+			if (arrived && isCurrent() && seed > 0 && st) {
+				// 表格块先走专用落地（见 pixels.landTableTarget）：core 把整块底贴到视口底，
+				// 按行插值对它是空转，读者于是一直看着块底，直到 anchor 之后才跳回目标行。
+				// 这条分支按 `<tr>` 的 DOM 真像素尽量早落，赶在表格首次可见之前。
+				const tableLanded = await this.pixels.landTableTarget(view, seed, isCurrent, touchBaseline);
+				if (!tableLanded && await this.pixels.landingNotInSight(view, seed, isCurrent)) {
+					applyScrollOnly(view, st);
+					await nextPaint();
+				}
 			}
 			// 一次点名了一行的跳转：请编辑器自己把那一行摆到正中（与点大纲面板同一个
 			// 原语），再把回读到的视口顶当成落点 —— 落法于是和原生一模一样，也不再依赖
@@ -503,7 +508,8 @@ export class RestoreModes {
 		if (isCurrent() && (view.getMode() === 'source' || Platform.isMobileApp))
 			await this.pixels.relandDriftedScroll(view, st, isCurrent);
 		if (isCurrent()) {
-			this.state.lastEphemeralState = readEphemeralState(view) ?? st;
+			const read = readEphemeralState(view);
+			this.state.lastEphemeralState = read ?? st;
 			this.state.lastAnchorAt = Date.now();
 			// 先取标出来的那一行 —— 这个名字同时是面包屑的锚（见下面的 cue.show）：一次点名了
 			// 一行的跳转把落点摆在视口正中，只有标它的那一行还知道落点在哪。必须在

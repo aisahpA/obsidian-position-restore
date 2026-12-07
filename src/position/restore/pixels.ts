@@ -56,6 +56,17 @@ const RELAND_MAX_MS = 3000;
 const RELAND_FIRST_STEP_MS = 200;
 const RELAND_MAX_STEP_MS = 700;
 
+// 表格块「尽早落地」（landTableTarget）的等待窗口与纠正次数上限。
+//
+// 窗口 400ms：这一段跑在 anchor 之前，等的是**表格 widget 渲染进 DOM**，而内容交换与读盘
+// 已经被 waitContentArrived 等掉了 —— 桌面上实测 reland 进门时表格早已可量（100ms 内）。
+// 等太久会推迟收口与记录基准（anchorToSettledState），读者那时已经在读了。
+//
+// 上限 2 次：一次落地 + 一帧后核对（防 CM 在同一帧又重落）。更多次就是肉眼可见的拉锯；
+// 剩下的兜底交给 relandSourcePixels。
+const TABLE_LAND_WAIT_MS = 400;
+const TABLE_LAND_MAX_TRIES = 2;
+
 // 阅读视图揭幕后「还没真正滚过」时的补落：applyScroll 被渲染器的 computed 门拒绝后会排进
 // rendered 队列，什么时候落由渲染器决定；而 readEphemeralState 会提前回显请求的 scroll，
 // 只看回读会误判已经落定。于是补三轮：立即一次，之后每 200ms 一次，整段不超过 600ms。
@@ -435,6 +446,10 @@ export class SourcePixelCorrector {
 				}
 				if (!rect)
 					return null;
+				// 还没布局（widget 刚渲染、这一帧还没量过）：全 0 矩形不是真值，交回 null 让
+				// 调用方下一帧再问。landTableTarget 的同步那次尤其需要这道闸门。
+				if (rect.bottom - rect.top <= 0)
+					return null;
 				// 分隔行（k === 2）没有自己的元素：它钉住的是表头下沿。
 				const top = k === 2 ? rect.bottom : rect.top;
 				return top - scrollerRect.top;
@@ -442,6 +457,66 @@ export class SourcePixelCorrector {
 			return null;
 		}
 		return null;
+	}
+
+	// 表格块专用的**尽早落地**：core 对整体 widget 的落法是「块底对齐视口底」（见
+	// relandSourcePixels 头注释），与保存的是哪一行无关，按行插值的施加对它是空转 ——
+	// 补施加那一步因此什么也没改，读者一直看着块底，直到 anchor 之后那次纠正才跳回目标行。
+	// 这里把那次纠正挪到内容到位后最早的时机：一量出 `<tr>` 就落。
+	//
+	// **入口先同步量一次、不等帧**：调用点就在 waitContentArrived 最后一个 rAF 回调之后，
+	// 同步改 scrollTop 仍早于浏览器 paint。表格若已渲染，读者连一帧块底都看不见 ——
+	// 2026-12-07 实测过「无条件先 requestMeasure + nextPaint」的写法，那一帧是白等的，
+	// 侧边栏滚动条会从块底往上跳一下。量不出（表格还没渲染 / `<tr>` 未布局）才进循环等帧。
+	//
+	// 交回 true = 这一次「表格的落点」处理完毕（已落、已对齐、或读者已接管视口），调用方
+	// 不必再按行施加；false = 不是表格块，调用方照旧走 landingNotInSight + applyScrollOnly。
+	async landTableTarget(
+		view: MarkdownView,
+		targetLine1Based: number,
+		isCurrent: () => boolean,
+		touchBaseline: number,
+	): Promise<boolean> {
+		if (targetLine1Based <= 0 || !isCurrent())
+			return false;
+		const first = this.cmOf(view);
+		if (!first || !this.tableBlockStart(first, targetLine1Based))
+			return false; // 不是表格块：交回按行施加
+		const syncOffset = this.tableTargetOffset(first, targetLine1Based, isCurrent, touchBaseline);
+		// 已经对齐就不动，也免得进循环白等一帧。
+		if (syncOffset !== null && Math.abs(syncOffset) <= (first.defaultLineHeight || 20) / 2)
+			return true;
+		let tries = 0;
+		if (syncOffset !== null) {
+			first.scrollDOM.scrollTop += syncOffset;
+			tries++;
+			if (tries >= TABLE_LAND_MAX_TRIES)
+				return true;
+		}
+		const deadline = Date.now() + TABLE_LAND_WAIT_MS;
+		while (isCurrent() && Date.now() < deadline) {
+			// 读者已接管视口：不动它，也不再按行施加（那会跟他抢）。
+			if (this.state.lastTouchAt > touchBaseline)
+				return true;
+			const cm = this.cmOf(view);
+			if (!cm)
+				return true;
+			cm.requestMeasure();
+			await nextPaint();
+			if (!isCurrent())
+				return true;
+			const offset = this.tableTargetOffset(cm, targetLine1Based, isCurrent, touchBaseline);
+			if (offset === null)
+				continue; // widget 还没渲染出来：下一帧再量
+			const limit = (cm.defaultLineHeight || 20) / 2;
+			if (Math.abs(offset) <= limit)
+				return true;
+			cm.scrollDOM.scrollTop += offset;
+			tries++;
+			if (tries >= TABLE_LAND_MAX_TRIES)
+				return true;
+		}
+		return true;
 	}
 
 	// 目标行所在那个**整体块**的起点：起始行号与起始 pos。判据是 CM6 的块区间 —— 整体块的
@@ -503,10 +578,9 @@ export class SourcePixelCorrector {
 			return false;
 		const delta = this.targetTopMeasurer(view, cm, targetLine1Based, isCurrent, Number.NEGATIVE_INFINITY)();
 		// 量不到 ⇒ 那一行没渲染出来，也就没在屏幕上：正常落定时它就坐在视口顶，必然已渲染。
-		if (delta === null)
-			return true;
 		// 离视口顶超过半屏 ⇒ 这绝不是「落在了第 N 行」，而是压根没过去（或在别处）。
-		return Math.abs(delta) > cm.scrollDOM.clientHeight / 2;
+		const half = cm.scrollDOM.clientHeight / 2;
+		return delta === null || Math.abs(delta) > half;
 	}
 
 	// 前台（可见）注入 open 的「短盖」等待：盖到编辑器**量完了**为止，即同时满足
@@ -904,6 +978,13 @@ export class SourcePixelCorrector {
 	// 一次。精确的活已经在遮罩下做完了（settleSourcePixels）；它存在是为了那些没有落定的
 	// 路径（源码滑行）或落定超时的路径。按设计不循环：对着 open 流水线自己的重应用做多轮
 	// 纠正，就是那场可见的拉锯；离谱误差修一次，读起来就是一次单纯的落位。
+	//
+	// ⚠️ **表格块的门槛是半行，不是半屏**（2026-12-07 实测定）：core 对一个整体 widget 的落法
+	// 是「块底对齐视口底」（`scrollIntoView` 的 nearest 语义），与保存的那一行毫无关系 ——
+	// 实测八个不同的保存行全部落在同一个 scrollTop，视口顶被扔到表格倒数十几行处。块内每一行
+	// 都在它下方，离块底不足半屏的那些（恰恰是最常见的保存位置）于是被半屏死区整个放过，
+	// 读者看到的就是「一打开就贴着表格底」。表格的读数来自 DOM `<tr>`，没有高度图估算噪声，
+	// 半行就是实实在在的没对齐（同 2026-12-06 对表格容差的论证）；普通行仍按半屏。
 	private async relandSourcePixels(
 		view: MarkdownView,
 		target: number,
@@ -940,13 +1021,16 @@ export class SourcePixelCorrector {
 		// 块顶。这里改用表格 DOM 里那一行的真实像素（tableRowOffset）—— 量不出就不动。
 		let delta: number;
 		const tableOffset = this.tableTargetOffset(cm, target, isCurrent, touchBaseline);
+		const block = this.tableBlockStart(cm, target);
 		if (tableOffset !== null)
 			delta = tableOffset;
-		else if (this.tableBlockStart(cm, target))
+		else if (block)
 			return; // 表格块里这一行还量不出：不动
 		else
 			delta = coords.top - scroller.getBoundingClientRect().top;
-		if (Math.abs(delta) > scroller.clientHeight / 2)
+		// 门槛：表格块半行（DOM 真像素，见方法头注释），普通行半屏（估算噪声的死区）。
+		const limit = block ? (cm.defaultLineHeight || 20) / 2 : scroller.clientHeight / 2;
+		if (Math.abs(delta) > limit)
 			scroller.scrollTop += delta; // 精确的残余纠正
 	}
 }
