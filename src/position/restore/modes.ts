@@ -100,8 +100,8 @@ export class RestoreModes {
 			// （见上面的注释）。那个假定手机上会落空：core 的那一次赶在文档交换之前，换文档时
 			// scrollTop 被抹掉 ⇒ 读者停在笔记顶部，而后面没有任何一步会把他送过去 —— 居中只服务
 			// 于点名了一行的跳转，短盖只等不纠，揭幕后的兜底又因为「目标行没渲染」当场放弃。
-			// 这里是那条流水线上唯一的一次施加；盖着时读者看不见它，开关关掉时这一步
-			// 就可见，那正是关掉后那一跳的一部分。
+			// 这里是那条流水线上唯一的一次施加；盖着时读者看不见它，前台源码不涂时
+			// 这一步就可见，那正是打开时那一跳的一部分。
 			// 判据只能按像素来（源码的 getScroll 会回显请求值），见 pixels.landingNotInSight。
 			const seed = st?.scroll ?? 0;
 			if (arrived && isCurrent() && seed > 0 && st
@@ -161,8 +161,8 @@ export class RestoreModes {
 	// 等**读者看得见**这道盖布（有界），返回那一刻 —— 短盖的上界从它起算。盖布在 open 一开始
 	// 就涂上、两端一致，可「读者看得见」的时刻两处不同：桌面上就是涂上那一刻（于是这里第一次
 	// 循环就返回）；手机端那一刻全屏的文件列表还盖着正文，要等新内容进视图（见 ui/cover.ts 的
-	// markVisible）。这次 open 根本没有盖布（后台那条路已经揭掉了、或只带光标的记录从不预遮）
-	// 时返回 undefined —— 调用方于是不等待，也不盖。
+	// markVisible）。这次 open 根本没有盖布（后台那条路已经揭掉了、只带光标的记录不装闸门，
+	// 前台源码又一律不涂）时返回 undefined —— 调用方于是不等待，也不盖。
 	private async waitCoverApplied(
 		view: MarkdownView,
 		isCurrent: () => boolean,
@@ -213,13 +213,12 @@ export class RestoreModes {
 		isCurrent: () => boolean,
 		apply: () => boolean,
 	) {
-		// `restoreOpenCover` 只管编辑视图：那是 open 一开始就涂的首绘短盖，关掉后微调更舒服。
-		// 阅读视图的这道恢复遮罩与它无关（设置描述里的「阅读视图不受影响」说的就是这件事），
-		// 2026-12-07 按用户拍板恢复：只盖到 RESTORE_MASK_BUDGET_PREVIEW（400ms），到点就揭。
-		// 盖不住的那一闪只是没捡到的便宜；真正要保证的是落点，交给揭幕后的补落
-		// （anchorToSettledState → relandDriftedScroll）。
+		// 2026-12-07 用户拍板删掉编辑视图的遮罩开关：源码首绘一律不涂，宁可看见渲染微调，
+		// 也不要每次打开都空白一下。阅读视图的这道恢复遮罩不受它影响：只盖到
+		// RESTORE_MASK_BUDGET_PREVIEW（400ms），到点就揭。盖不住的那一闪只是没捡到的便宜；
+		// 真正要保证的是落点，交给揭幕后的补落（anchorToSettledState → relandDriftedScroll）。
 		const mode = view.getMode();
-		const drawCover = mode === 'preview' || (mode === 'source' && this.state.settings.restoreOpenCover);
+		const drawCover = mode === 'preview';
 		// 把正在构建的恢复藏起来；最后揭开它的是 finally 里的
 		// revealRestoreCover 和 restoreEphemeralState 顶部那一个（给被顶掉的
 		// 恢复用）。
@@ -274,11 +273,8 @@ export class RestoreModes {
 			if (!isCurrent())
 				return;
 
-			// 只有源码模式需要这一步：趁还遮着用**一次**纠正收敛编辑器的测量并修正落点，
-			// 揭开之后再纠正就是肉眼可见的拉锯。阅读没有按行的几何可读，那边靠揭幕后的
-			// 补落与漂移循环。源码开关关掉时也跳过这一步（2a 的边界）。
-			if (drawCover && mode === 'source')
-				await this.pixels.settleSourcePixels(view, st, isCurrent, SETTLE_MAX_MS);
+			// 源码首绘现在一律不涂，这条「趁还遮着纠正」的路在 maskedRestore 里没有调用者了
+			// （2a 的边界）；阅读靠揭幕后的补落，源码的像素纠正留给 historyJumpApply 与揭幕后的兜底。
 		} finally {
 			if (isCurrent()) {
 				// 既要揭掉 leaf 级的遮罩（来自 coverOpen）**又**要清掉这次恢复

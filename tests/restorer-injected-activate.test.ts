@@ -126,7 +126,7 @@ function makeHarness(opts: { layoutReady?: boolean; marker?: boolean; activeIsMa
 	const restorer = new Restorer(app as never, DEFAULT_SETTINGS, store, state);
 	if (marker) {
 		// 标记与落点是补丁在 setViewState 里留下的，那道 leaf 遮罩也是
-		// （patcher.maybeCoverOpen —— 源码注入 open 会预遮，出口在 restoreInjectedSource）。
+		// （patcher.maybeCoverOpen —— 源码注入 open 会武装闸门，出口在 restoreInjectedSource）。
 		// 这里照样手动装上它，好钉住两件事：这条路上遮罩确实会被揭开，以及
 		// 「后台清扫留下的遮罩切到前台」也走同一个出口。
 		state.injectedOpenLeafIds.add('leaf-1');
@@ -375,8 +375,8 @@ describe('Restorer.completeInjectedRestore', () => {
 		expect(state.lastLoadedFilePath).toBe('a.md');
 	});
 
-	it('没有注入过的阅读恢复照旧遮 400ms，不受开关影响', async () => {
-		const state = new PositionState({ ...DEFAULT_SETTINGS, restoreOpenCover: true });
+	it('没有注入过的阅读恢复照旧遮 400ms', async () => {
+		const state = new PositionState(DEFAULT_SETTINGS);
 		state.lastActiveFilePath = 'a.md';
 		const leaf = makeLeaf('leaf-1');
 		const view = makePreviewView(leaf, 'a.md');
@@ -389,12 +389,12 @@ describe('Restorer.completeInjectedRestore', () => {
 			},
 		};
 		const store = new PositionStore(app as never, { db: { 'a.md': RECORD } } as never);
-		const restorer = new Restorer(app as never, { ...DEFAULT_SETTINGS, restoreOpenCover: true }, store, state);
+		const restorer = new Restorer(app as never, DEFAULT_SETTINGS, store, state);
 		const restoreCover = vi.spyOn(state.cover, 'restoreCover');
 
 		await restorer.restoreEphemeralState();
 
-		// 开关只管编辑视图的首绘短盖；阅读这道 400ms 恢复遮罩照旧涂，到点揭开。
+		// 阅读这道 400ms 恢复遮罩照旧涂，到点揭开；源码首绘已不再涂。
 		expect(restoreCover).toHaveBeenCalledTimes(1);
 		expect(view.contentEl.style.opacity).toBe('');
 		expect(state.restoreRun).toBe(1);

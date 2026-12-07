@@ -23,8 +23,9 @@ function leafContainer(leaf: WorkspaceLeaf): HTMLElement {
 //    见 pixels.settleShortCover）；
 //  · 后台注入标签页的落定（background-settle 的 settleBackground）—— 视图已建好、
 //    但第一次激活之前没有任何东西替它落定，而读者看不见那个 leaf：可以盖到静默为止。
-// 阅读视图与「只有光标」的注入从不预遮。设置 `restoreOpenCover` 关掉时走第三形态：
-// 只武装闸门（`contentSwapGate`），不在屏幕上涂任何东西（见 cover() 的 paint 参数）。
+// 阅读视图与「只有光标」的注入从不预遮。前台源码 open 也不涂：2026-12-07 用户拍板
+// 删掉遮罩开关后走第三形态 —— 只武装闸门（`contentSwapGate`），不在屏幕上涂任何东西
+// （见 cover() 的 paint 参数）。后台标签页仍用默认涂布，读者看不见。
 //
 // 一个 leaf 上那道遮罩的状态：保险定时器、它是**什么时候被读者看见的**，以及调用方给的
 // 「这篇内容到了吗」判据。遮罩**涂上**与**读者看得见**是两件事，`appliedAt` 记的是后者 ——
@@ -33,7 +34,7 @@ function leafContainer(leaf: WorkspaceLeaf): HTMLElement {
 // （见 pixels.settleShortCover）。
 interface CoverEntry {
 	timer: number;
-	// 这道遮罩**涂在屏幕上**了吗。设置 `restoreOpenCover` 关掉时仍要有表项装 contentSwapGate
+	// 这道遮罩**涂在屏幕上**了吗。前台源码 open 仍要有表项装 contentSwapGate
 	// （否则恢复会跑在上一篇的几何上），但 painted=false：不涂、不计时、没有 appliedAt。
 	// `isCovered()` 只答这一项，`contentArrived()` 则不管它。
 	painted: boolean;
@@ -70,7 +71,7 @@ export class OpenCover {
 	// 这次 open 的「新内容到了吗」现在成立吗 —— 恢复那条路（modes.restoreInjectedSource）
 	// 借用它，好在碰编辑器之前先确认**这篇**笔记的内容已经进到编辑器里（居中与短盖量的都是
 	// 像素，落在上一篇的几何上全是白做，见 pixels.noteArrived）。本来就没盖布时返回 true：
-	// 表里根本没有这道闸门时返回 true（没别的笔记要等它让位）。开关关掉时装的是
+	// 表里根本没有这道闸门时返回 true（没别的笔记要等它让位）。前台源码 open 装的是
 	// painted=false 的表项，那道闸门照旧在，这里照旧等它。
 	contentArrived(leaf: WorkspaceLeaf): boolean {
 		const entry = this.covered.get(leaf);
@@ -97,9 +98,9 @@ export class OpenCover {
 	// 正在跑的那个循环会一直遮到 uncover()；这里只刷新保险定时器，并保住最初的起点
 	// （重注入属于同一次 open，不该被推迟）。
 	//
-	// `paint=false` 只装闸门：设置 `restoreOpenCover` 关掉时，恢复流水线仍要等新内容到位，
-	// 但屏幕上不涂任何东西，也没有 appliedAt、保险定时器或 rAF 循环（等待者靠 `isCovered()`
-	// 答 false 立刻跳过）。后台标签页的清扫照旧传 true（读者看不见，没有空白的代价）。
+	// `paint=false` 只装闸门：恢复流水线仍要等新内容到位，但屏幕上不涂任何东西，也没有
+	// appliedAt、保险定时器或 rAF 循环（等待者靠 `isCovered()` 答 false 立刻跳过）。
+	// 后台标签页的清扫照旧传 true（读者看不见，没有空白的代价）。
 	cover(leaf: WorkspaceLeaf, ready?: () => boolean, paint = true): void {
 		const existing = this.covered.get(leaf);
 		if (existing)
@@ -224,7 +225,7 @@ export class OpenCover {
 	// 被替换的节点生来就是没藏过的，所以「藏过一次」不等于「藏到揭示为止」。uncover() 是唯一出口。
 	private reapplyCover(leaf: WorkspaceLeaf): void {
 		const entry = this.covered.get(leaf);
-		// 原来涂着的那道被一次 `paint=false` 的 open 顶掉了（开关关掉）：这条循环停在这里，
+		// 原来涂着的那道被一次 `paint=false` 的 open 顶掉了（前台源码 open）：这条循环停在这里，
 		// 屏幕上残留的样式由随后那次恢复的 uncover() 清掉。
 		if (!entry?.painted)
 			return;

@@ -18,8 +18,8 @@
 
 - [`Restorer`](/src/position/restore/restorer.ts#L20)：[`restoreEphemeralState`](/src/position/restore/restorer.ts#L51)、[`restoreOpen`](/src/position/restore/restorer.ts#L185)。
 - [`RestoreModes`](/src/position/restore/modes.ts#L38)：[`maskedRestore`](/src/position/restore/modes.ts#L210)、
-  [`landPreview`](/src/position/restore/modes.ts#L336)、[`restoreInjectedSource`](/src/position/restore/modes.ts#L81)、
-  [`historyJumpApply`](/src/position/restore/modes.ts#L359)。
+  [`landPreview`](/src/position/restore/modes.ts#L332)、[`restoreInjectedSource`](/src/position/restore/modes.ts#L81)、
+  [`historyJumpApply`](/src/position/restore/modes.ts#L355)。
 - [`OpenPatcher`](/src/position/restore/patcher.ts#L45)：[`installPatches`](/src/position/restore/patcher.ts#L66)。
 - 触发点：`main.ts` 的 `file-open` / `active-leaf-change`，以及补丁本身。
 
@@ -35,7 +35,7 @@ OpenPatcher 改写 setViewState 的 eState ── 唯一能做到「无闪烁」
 Restorer 决定策略 ──► RestoreModes
    │                     ├─ masked（盖布下恢复）
    │                     ├─ land preview（注入过的阅读落点：不遮，等渲染再落）
-   │                     └─ injected source（短盖下等编辑器量完，量完就揭）
+   │                     └─ injected source（前台不涂布，闸门仍等新内容，收口后照纠）
    │
    ▼
 SourcePixelCorrector（仅源模式）── 用 CM6 的真实像素几何校准入没落下
@@ -54,16 +54,17 @@ RestoreCue 闪一下提示（都在遮罩揭开之后才响）
 
 **注入分支必须排在 masked 前面**（[`restorer.ts:124`](/src/position/restore/restorer.ts#L124)）：注入的落点已经在 core
 换内容那一刻应用过了 —— 源码走收口（[`restoreInjectedSource`](/src/position/restore/modes.ts#L81)），阅读交给渲染器
-（[`landPreview`](/src/position/restore/modes.ts#L336)）。掉到 masked 就等于「在遮罩下把同一个位置再施加一遍」：
+（[`landPreview`](/src/position/restore/modes.ts#L332)）。掉到 masked 就等于「在遮罩下把同一个位置再施加一遍」：
 多一段空白和一次看不见的纠正，而这两者都没有必要。
 
 **一次「在指定行打开」（`eState.line`）也让位**（[`takeOverridingOpenKind`](/src/position/restore/patcher.ts#L345)）：
 第三方插件（xiaoji 的「打开原文」）用 `openFile(file, { active: true, eState: { line } })` 打开、再补一次
 `setEphemeralState({ line })`；`line` 和搜索命中的 `match` 一样是 core 认的目标行，会顶掉注入的保存位置。
-不让位时会白等：短盖（[`settleShortCover`](/src/position/restore/pixels.ts#L548)）量的仍是**保存那一行**的像素，
-而视口已经被 core 挪到 `line` 上 ⇒ 那行不在视口里 ⇒ 量不到可信几何 ⇒ 遮罩一路盖到上界才揭。2026-10-28
-实测（226 行笔记、目标行 146）：保存位置与目标行同屏时揭开 433ms，隔得远 1046ms；让位后遮罩从不出现、
-273~330ms 落定。只在源码模式认它 —— 阅读视图不注入也不预遮，落点仍由渲染器决定。
+不让位时会白等：像素纠正（[`settleShortCover`](/src/position/restore/pixels.ts#L548)，代码保留但前台
+已不跑）量的仍是**保存那一行**的像素，而视口已经被 core 挪到 `line` 上 ⇒ 那行不在视口里 ⇒
+量不到可信几何 ⇒ 遮罩一路盖到上界才揭。2026-10-28 实测（226 行笔记、目标行 146）：保存位置与目标行
+同屏时揭开 433ms，隔得远 1046ms；让位后遮罩从不出现、273~330ms 落定。只在源码模式认它 ——
+阅读视图不注入也不预遮，落点仍由渲染器决定。
 
 **「注入的落点已经在 core 那一刻应用过」是假定，所以要补一次**
 （[`landingNotInSight`](/src/position/restore/pixels.ts#L484)，2026-10-10 用户在手机上报的「前进后退
@@ -71,47 +72,45 @@ RestoreCue 闪一下提示（都在遮罩揭开之后才响）
 施加赶在文档交换之前（读盘那几百 ms），换文档时 `scrollTop` 被抹掉 ⇒ 读者停在笔记顶部，而后面三步
 没有一个会把他送过去：居中只服务于**点名了一行**的跳转、短盖**只等不纠**、揭幕后那道兜底又因为
 「目标行没渲染出来」当场放弃。于是这里按**像素**问一句「目标行此刻在不在眼前」：量不出来、或离视口顶
-超过半屏 ⇒ 趁短盖还盖着补一次施加，读者看不见它。
+超过半屏 ⇒ 补一次施加。2026-12-07 删掉前台短盖后这一步读者看得见，但保留它才能把停在顶部的
+笔记送过去（表格尤其明显，偏差不到半屏时不会补）。
 ⚠️ 判据**只能**是像素：源码模式的 `getScroll()` 会**回显**请求的值，问它等于问自己想落到哪（见文件头
 那条红线）。读不到编辑器、或目标行超出 EOF ⇒ 答「不补」—— 宁可漏一次纠正，也不在没读数的地方瞎猜。
 
 **`scroll <= 0` 的记录不加盖布**（[`modes.ts:261`](/src/position/restore/modes.ts#L261)）：给「什么都没恢复」也加遮罩只会多一段空白，
 安卓上尤其明显。
 
-**源码的注入 open 要遮，但只遮到「编辑器量完」为止**（[`restoreInjectedSource`](/src/position/restore/modes.ts#L81)，
-2026-10-08/09 用户拍板，多轮真机实测定的）：这条路上「空白 ↔ 内容自己动」只能选一个侧重 —— 编辑器
-量完行高之前画出来的帧必定被随后的一次测量推动（core 的两段式落地，实测约 85~145ms），不遮就看得见
-那几下。所以盖布（[`maybeCoverOpen`](/src/position/restore/patcher.ts#L435)）是**必须的**，可调的只有
-时长（[`settleShortCover`](/src/position/restore/pixels.ts#L548)）：判据是**两个读数**在同一个窗口里都
-**没离开过窗口起点** —— ① 保存那一行相对滚动容器顶的偏移（管「落点对不对」），② **视口里最后一条
-可见行**的同一偏移（管「眼前那条带子会不会挪」，[`bottomVisibleMeasurer`](/src/position/restore/pixels.ts#L358)）。
-**只看 ① 是量错了地方**：core 的重落把**同一行**落在同一个偏移上，那一行全程约等于 0，动的是它下面
-那些刚从估算换成真值的区块，换算到屏幕上就是整条带子往下挪。**第二个读数不是整篇文档的测量高度**
-（`scrollHeight`，2026-10-09 之前是它）：视口**下方**换真值、嵌入的图片与嵌入笔记加载完，都会改总高度
-却改不动眼前那条带子，于是遮罩被一路按到上界；文件越大、视口外没量过的区块越多，白等得越久 ——
-用户报的「稍微大一点的文件空白明显更长」就是它。⚠️ **别把「没离开起点」改回「与上一帧比」**（同日
-手机实测）：测量是一小步一小步推进的，每帧只挪几个像素（都不到半行）⇒ 逐帧比一路判「没动」，32ms
-后照揭，而内容还在挪。**揭幕下限从「第一次量到真几何」那一刻起算**（core 的重落是跟着内容交换走的）
-加上 [`SOURCE_COVER_FLOOR_MS`](/src/position/restore/pixels.ts#L100) = 150ms；**上界从「读者看得见
-这道遮罩」那一刻起算**（[`appliedAt`](/src/position/ui/cover.ts#L66)）—— [`SOURCE_COVER_MAX_MS`](/src/position/restore/pixels.ts#L101)
-= 1000ms，到点照揭。**遮罩在 open 一开始就涂上、两端一致**（2026-10-09 第十二轮之后改判）；但「**读者
-看得见**这道遮罩」的时刻两处不同：桌面上涂上就看得见；手机端那一刻全屏的文件列表还盖着正文，要等新内容
-进视图（见下面那段）。
+**源码短盖的实现保留着，但前台 open 已不涂**（[`restoreInjectedSource`](/src/position/restore/modes.ts#L81)，
+2026-12-07 用户拍板）：编辑器量完行高之前画出来的帧必定被随后一次测量推动（core 的两段式落地，实测
+约 85~145ms），旧版用短盖藏住那几下；真机上每次打开的空白更难受，于是前台只装闸门、屏幕不涂，
+读者宁可看见微调。后台标签页仍涂（读者看不见，落定必须在看不见处做）。下面讲保留的
+[`settleShortCover`](/src/position/restore/pixels.ts#L548) 机制：前台不再经过它，别当现行前台行为读。
+判据是**两个读数**在同一个窗口里都**没离开过窗口起点** —— ① 保存那一行相对滚动容器顶的偏移
+（管「落点对不对」），② **视口里最后一条可见行**的同一偏移（管「眼前那条带子会不会挪」，
+[`bottomVisibleMeasurer`](/src/position/restore/pixels.ts#L358)）。**只看 ① 是量错了地方**：core 的重落
+把**同一行**落在同一个偏移上，那一行全程约等于 0，动的是它下面那些刚从估算换成真值的区块，换算到
+屏幕上就是整条带子往下挪。**第二个读数不是整篇文档的测量高度**（`scrollHeight`，2026-10-09 之前是它）：
+视口**下方**换真值、嵌入的图片与嵌入笔记加载完，都会改总高度却改不动眼前那条带子，于是遮罩被一路
+按到上界；文件越大、视口外没量过的区块越多，白等得越久。⚠️ **别把「没离开起点」改回「与上一帧比」**
+（同日手机实测）：测量是一小步一小步推进的，每帧只挪几个像素（都不到半行）⇒ 逐帧比一路判「没动」，
+32ms 后照揭，而内容还在挪。**揭幕下限从「第一次量到真几何」那一刻起算**（core 的重落是跟着内容
+交换走的）加上 [`SOURCE_COVER_FLOOR_MS`](/src/position/restore/pixels.ts#L100) = 150ms；**上界从
+「读者看得见这道遮罩」那一刻起算**（[`appliedAt`](/src/position/ui/cover.ts#L67)）——
+[`SOURCE_COVER_MAX_MS`](/src/position/restore/pixels.ts#L101) = 1000ms，到点照揭。涂布时「读者看得见」
+的时刻两处不同：桌面上涂上就看得见；手机端那一刻全屏的文件列表还盖着正文，要等新内容进视图
+（见下面那段）。
 ⚠️ **起手先推一趟测量、跨两帧再开始观察**（2026-10-09 晚，真机「内容出现后自己动」查到的最后一个洞）：
 `noteArrived` 在 `setData` 那一刻就为真，而 CM6 只在 `state.doc` 上**同步**换掉文档 —— 视口重算与 DOM
 重画排在它自己的测量趟里（rAF）。这段里 `coordsAtPos` 读到的还是**旧文档的像素**，而旧文档是稳的 ⇒
 两个读数一动不动 ⇒ 窗口走完就揭幕，紧接着编辑器才把新画面推上来。起手先推一趟测量、跨两帧，把这段
 **必然发生**的空窗吃掉（代价是每次 open 约两帧）。同一条改动还顺手把静默窗口改成
 `max(32ms, 2 × 最近帧间隔)`，让慢设备也能按自己的真实节奏攒到两帧证据（桌面上恒等于 32ms）。
-**而盖布什么时候动手：两端一致，都在 `setViewState` 那一刻就涂上**（2026-10-09 第十二轮之后改判）。
-旧「甲」让桌面/平板**等新内容到了才涂**，理由是「别把一段纯 I/O 等待伪装成加载」（那时 `.view-content`
-里留着的还是**上一篇笔记**）—— 可真机上它读起来是**上一篇闪一下**：文件不在内容缓存里时那次读盘要走
-磁盘，那几帧屏幕上就是上一篇，接着才白、才换新，**与点击快慢无关**（结构性，用户报的「打开 C 时看见
-上一篇的内容闪一下」，慢慢点也一样）。而那次读盘通常**远小于短盖自己的下限**（`SOURCE_COVER_FLOOR_MS`
-150），拿它换「屏幕上绝不会出现别的笔记」是划算的。手机端本来就如此（选择文件的过程全屏盖住正文，旧
-画面没有读者）。于是 `cover()` 收一个「新内容到了吗」的判据
-（[`contentSwapGate`](/src/position/restore/patcher.ts#L476)）—— 它**不再**决定**什么时候涂**（放开了、
-涂上照跑），只借给恢复流水线当「什么时候能碰编辑器」的闸门。判据是**两层，从粗到细**：① 编辑器里的
+**闸门什么时候武装：仍在 `setViewState` 那一刻**。旧「甲」曾让桌面/平板等新内容到了才涂，理由是
+「别把一段纯 I/O 等待伪装成加载」（那时 `.view-content` 里还是**上一篇笔记**）—— 可真机上它读起来
+是**上一篇闪一下**（文件不在缓存里时读盘要走磁盘），2026-10-09 第十二轮之后改判。如今前台不涂，
+旧画面照常显示，那道「旧笔记闪一下」回来了，这是用户拍板接受的取舍。于是 `cover()` 收的
+「新内容到了吗」判据（[`contentSwapGate`](/src/position/restore/patcher.ts#L475)）只借给恢复流水线
+当「什么时候能碰编辑器」的闸门；涂布时它也不决定**什么时候涂**（见 `ui/cover.ts`）。判据是**两层，从粗到细**：① 编辑器里的
 **文档对象**换掉了没有（[`noteArrived`](/src/position/restore/pixels.ts#L293)，挡住 core 异步读盘那几百 ms）；
 ② 按**内容**认「现在装的是不是**这一次**要打开的那篇」（`expectedContent`，拿 `vault.cachedRead(file)`
 与 `view.data` 比）。⚠️ 第一层有个真洞：它只会答一次「换了」，**任何一个别的笔记都满足它**，而 core 的
@@ -128,17 +127,15 @@ RestoreCue 闪一下提示（都在遮罩揭开之后才响）
 读不到它的文档」是**相反**的两种情况。后者答「到了」等于把闸门直接打开 —— 整条恢复流水线（居中、短盖
 量的都是像素）跑在**上一篇**的几何上。读不到编辑器时照样返回一份身份、退到 `view.data` 比对（**空串
 一律算没到**）。
-这一段里**不做**任何落点纠正，精确纠正只有揭开后的**一次性**检查
-（[`relandSourcePixels`](/src/position/restore/pixels.ts#L903)：只修半个视口以上的离谱误差，半屏内的偏差不追 ——
-追它就是过去那场看得见的拉锯）。历史：先整条删掉遮罩 ⇒ 空白消失但那几帧的变动露出来 ⇒ 改回这个
-短盖形态；再实测 ⇒ 大文件仍动（判据只盯目标行 + 下限早于真几何到手）⇒ 扩成两个读数、下限改锚到
-真几何；手机再实测 ⇒ 大文件仍动（逐帧比漏掉小步推进）⇒ 改成与窗口起点比；再实测 ⇒ 空白仍偏长
-（读盘被涂成空白 + 第二个读数拿整篇高度）⇒ 读数换成视口里最后一条可见行，并把盖布推迟到新内容到位
-（旧「甲」）；**再实测 ⇒ 那个「推迟」在真机上就是「上一篇闪一下」（慢慢点也一样）⇒ 撤销旧「甲」，
-两端都在 open 一开始就涂上**。后台标签页那条路另有一套
+前台已不涂布，短盖下的精确纠正（`settleShortCover`）不跑；落点交给揭幕后的一次性检查
+（[`relandSourcePixels`](/src/position/restore/pixels.ts#L903)）：只修半个视口以上的离谱误差，
+半屏内的偏差不追 —— 表格里因此可能差一行，用户在 2026-12-07 拍板接受（实际用起来一般还有后续动作）。
+历史：这条短盖曾整条删掉 ⇒ 空白消失但那几帧的变动露出来 ⇒ 改回短盖形态；多轮真机再把读数扩成两个、
+下限改锚真几何、改成与窗口起点比、最后撤销旧「甲」；2026-12-07 用户再看真机，判定每次打开的空白
+比微调更难接受 ⇒ **前台彻底不涂，短盖实现保留但无生产调用者**。后台标签页那条路另有一套
 （[`background-settle.ts`](/src/position/restore/background-settle.ts#L131)）—— 它不可见，空白不花读者的时间。
 
-**注入过的阅读落点也不加盖布**（[`restorer.ts:141`](/src/position/restore/restorer.ts#L141) → [`landPreview`](/src/position/restore/modes.ts#L336)）：阅读视图的首绘是异步的，
+**注入过的阅读落点也不加盖布**（[`restorer.ts:141`](/src/position/restore/restorer.ts#L141) → [`landPreview`](/src/position/restore/modes.ts#L332)）：阅读视图的首绘是异步的，
 跨文件打开一篇大笔记能到 2~3 秒，把这段渲染期遮住就是一片空白（同一个文件因为渲染器早已
 就绪则察觉不到）。而**注入过的落点已经交到 core 自己的渲染流水线上**（patcher 注入的
 `{scroll}` → `applyScrollDelayed` 在渲染器就绪时落它），没有「未恢复的顶部」要藏 —— 于是
@@ -159,8 +156,8 @@ RestoreCue 闪一下提示（都在遮罩揭开之后才响）
 历史上那个可见抖动。
 
 **一次「点名一行」的跳转是个例外**：源码模式下它的落点由**编辑器自己**给
-（[`centerNamedLine()`](/src/position/restore/modes.ts#L453) 走 core 同一个 `scrollIntoView(..., true)`），
-而回读要等那次滚动真的应用下去（[`settledScroll()`](/src/position/restore/modes.ts#L486)）——
+（[`centerNamedLine()`](/src/position/restore/modes.ts#L449) 走 core 同一个 `scrollIntoView(..., true)`），
+而回读要等那次滚动真的应用下去（[`settledScroll()`](/src/position/restore/modes.ts#L482)）——
 读早了，上面那套纠正器会把刚落好的视口又拽回去。所以那一路只动一次、动在像素上；
 来由见 00 §5。
 
@@ -197,8 +194,7 @@ cursor（解包 app.js 实证）；把光标条件加回来，带光标的记录
 都已 `computed`（否则直接拒绝）⇒ **什么时候能落由渲染器决定，与谁先请求无关**。遮罩挡不挡得住
 那一闪只是附带收益：2026-12-07 用户改判「等待时间尽量缩短，不闪烁只是锦上添花」，
 [`RESTORE_MASK_BUDGET_PREVIEW`](/src/shared/wait.ts#L37) 从 1500 降到 **400ms**。
-内容就绪与揭幕确认仍共享这一条（拆成两条会相加，曾经 4 秒），到点必揭，不受
-`restoreOpenCover` 管。
+内容就绪与揭幕确认仍共享这一条（拆成两条会相加，曾经 4 秒），到点必揭。
 没落定的由揭幕后的补落收尾：[`relandDriftedScroll()`](/src/position/restore/pixels.ts#L191)
 的预览分支在 scroller 还没真动时补三轮同一个 scroll（立即一次，之后每 200ms 一次），
 读者一碰就停。旧代码在这里直接 return，手机上一趟迟到的渲染就让笔记停在顶部。
@@ -207,18 +203,18 @@ cursor（解包 app.js 实证）；把光标条件加回来，带光标的记录
 ⚠️ **别指望「让阅读 open 也注入落点」来解决它**：注入只是把请求提前，落不落仍由渲染器那道
 `computed` 门说了算 —— 早请求 ≠ 早落。
 
-**盖布只隐藏内层 `.view-content`，不隐藏整个 `containerEl`**（[`applyCover()`](/src/position/ui/cover.ts#L180)）：
+**盖布只隐藏内层 `.view-content`，不隐藏整个 `containerEl`**（[`applyCover()`](/src/position/ui/cover.ts#L181)）：
 后者会把主题页背景露出来（`COVER_SAFETY_MS = 2000` 必须包住「内容就绪 + settle + 静默保持」全程，
-所以它从**读者看得见这道遮罩**那一刻起算，见 [`cover()`](/src/position/ui/cover.ts#L103) 与
-[`markVisible`](/src/position/ui/cover.ts#L192) —— 遮罩在 open 一开始就涂上、两端一致，所以桌面上就是
-涂上那一刻；手机端那一刻全屏列表还盖着正文，起点落在新内容到位。⚠️ 手机端「新内容到位」分两种：有
+所以它从**读者看得见这道遮罩**那一刻起算，见 [`cover()`](/src/position/ui/cover.ts#L104) 与
+[`markVisible`](/src/position/ui/cover.ts#L193) —— 涂布时（后台标签页）遮罩在 open 一开始就涂上，
+桌面上就是涂上那一刻；手机端那一刻全屏列表还盖着正文，起点落在新内容到位。⚠️ 手机端「新内容到位」分两种：有
 「上一篇」要等时问那道闸门，**没有**时（闸门缺席 —— 全新 leaf / 同一篇的重放，见上文）改问 leaf 自己
 「这篇内容进视图了吗」（`contentShown`）—— 把缺席当成恒真，起点就落回涂上那一刻（全屏列表还没收完），
 读盘与列表收起动画会白吃掉短盖的预算，2026-10-09 手机上报的「列表一收，新内容闪一下」正是它）。
-前台短盖的时长另有自己的上界（[`SOURCE_COVER_MAX_MS`](/src/position/restore/pixels.ts#L101) = 1000ms），
+短盖（保留的实现，前台不再跑）的时长另有自己的上界（[`SOURCE_COVER_MAX_MS`](/src/position/restore/pixels.ts#L101) = 1000ms），
 这道保险定时器是两处的公共兜底。⚠️ 全新的 leaf（`.view-content` 还没建出来）只把容器刷成笔记背景；
 手机端的起点要等 `contentShown` 答 true（视图还没有、内容也还没读进来 ⇒ 继续等）。
-⚠️ **同一个 leaf 上再武装一次时，判据的归属要照顾两种重入**（[`cover()`](/src/position/ui/cover.ts#L103)
+⚠️ **同一个 leaf 上再武装一次时，判据的归属要照顾两种重入**（[`cover()`](/src/position/ui/cover.ts#L104)
 里的 `ready ?? existing?.ready` —— **定义了的替换旧的、缺席的留给旧的**）。core 会**重放**
 `setViewState`（未激活标签页的延迟重建、快速切换器再次选中当前文件），重放那一刻 leaf 上那个视图握着的
 **就是**这次要打开的文件 —— `contentSwapGate` 找不出「上一篇」的身份，只能交回**缺席**（`undefined`）。
@@ -232,7 +228,7 @@ cursor（解包 app.js 实证）；把光标条件加回来，带光标的记录
 
 **cue 的宽限**（[`cue.ts:7`](/src/position/ui/cue.ts#L7)，`CUE_DISMISS_GRACE_MS = 2000`）：移动端恢复后的抖动会被轮询
 误判成读者移动，没有宽限就是「一闪而过」。**面包屑的锚是「本次落点行」，不是视口顶那一行**
-（[`show()`](/src/position/ui/cue.ts#L78) 的 `landingLine`，由 [`markLandingLine()`](/src/position/restore/modes.ts#L553)
+（[`show()`](/src/position/ui/cue.ts#L78) 的 `landingLine`，由 [`markLandingLine()`](/src/position/restore/modes.ts#L549)
 的返回值给出）：一次点名了一行的跳转把落点摆到了视口**正中**，视口顶于是落在落点**上方**半屏处 ——
 照它命名会念出上一个小节的名字（2026-10-09 用户报的「误报……上面顶部的章节」）。只有普通的保存位置
 恢复给不出落点行（那一次落点**就是**视口顶，`getScroll()` 回显的也正是它）。
@@ -247,17 +243,17 @@ cursor（解包 app.js 实证）；把光标条件加回来，带光标的记录
 「点了多篇笔记只有一篇显示面包屑，就像完全消失了一样」）。**别再用取样点 / 已渲染范围去答「看没看见」**。
 另一道门槛是 [`breadcrumbPath()`](/src/position/ui/cue.ts#L38)：整篇只有一个标题不念、落点还没走进任何
 小节不念。**标出落点那一行是另一个开关**（[`flashLine()`](/src/position/ui/cue.ts#L110)）。前进/后退的每一步都由
-[`armLandingMark()`](/src/nav-history/stack.ts#L802) 点名一行、由 [`markLandingLine()`](/src/position/restore/modes.ts#L553)
+[`armLandingMark()`](/src/nav-history/stack.ts#L802) 点名一行、由 [`markLandingLine()`](/src/position/restore/modes.ts#L549)
 在落定后闪它 —— 但**点名一行 ≠ 要求把它摆到正中**：
 · jump（锚点标题行）与 teleport（跳跃目标行）点名的是一**行**，编辑模式下由
-  [`centerNamedLine()`](/src/position/restore/modes.ts#L453) 把它摆到正中，和 app 自己的大纲同一个样子；
-· **visit 点名的是一屏**（`center: false`，居中那一步由 [`namedLineAsk()`](/src/position/restore/modes.ts#L418)
+  [`centerNamedLine()`](/src/position/restore/modes.ts#L449) 把它摆到正中，和 app 自己的大纲同一个样子；
+· **visit 点名的是一屏**（`center: false`，居中那一步由 [`namedLineAsk()`](/src/position/restore/modes.ts#L414)
   挡掉）：它记下的是读者离开时的视口顶行，回去就该回到那一行的顶。⚠️ 光标行**不能**当 visit 的落点 ——
   光标与滚动会分离（点一下放好光标，再滚去读别处），拿光标当落点就是把读者送回他早已离开的那一行：
   2026-10-10 手机实测「后退回到上一篇的光标处」正是它，光标落在文件顶部时读起来就是「回到顶部」
   （居中第 0 行只能夹在文档开头）。
 jump 两种模式都闪，visit/teleport 只在编辑模式；普通恢复（不是前进后退）走
-[`markRestoredLine()`](/src/position/restore/modes.ts#L575)，也只在编辑模式标光标行。
+[`markRestoredLine()`](/src/position/restore/modes.ts#L571)，也只在编辑模式标光标行。
 都**只画一下、绝不移动视图**，方式借 core 自己的 `.is-flashing`（编辑模式加在那一行的元素上、
 阅读模式加在渲染器章节元素 [`previewLineElement()`](/src/position/ui/cue.ts#L211) 上）。
 ⚠️ **阅读模式别改用 `setEphemeralState({line})`**：那条路把这一行拉回视口顶，手机上新让开的

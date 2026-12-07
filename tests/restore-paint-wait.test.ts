@@ -4,7 +4,7 @@
 //  - 落在目标上就提前收手，一次都不重贴；
 //  - **回读答不出来**（阅读渲染器还没量完，`getScroll()` 报 null）算「还没落定」，
 //    绝不是「已经落定」—— 把它当落定，遮罩就会在渲染中途揭开。
-// 后两组钉住 2026-12-07 的真机改判：阅读遮罩 400ms 且不受 `restoreOpenCover` 管；
+// 后两组钉住 2026-12-07 的真机改判：阅读遮罩 400ms，到点必揭；
 // 渲染器迟迟不落时揭幕后按 200ms × 3 次补发，用户一碰就停。
 //
 // 另外钉死遮罩的**总时长就是一条预算**：内容就绪与揭幕确认共享它。
@@ -132,11 +132,11 @@ describe('waitForRestorePainted 的等待语义', () => {
 	});
 });
 
-describe('阅读视图的短遮罩不受开关管', () => {
+describe('阅读视图的 400ms 短遮罩', () => {
 	// 只测遮罩与等待：共享收口那条路会写活动 leaf 的账本与提示，不属于这里。
-	async function runWith(settings = DEFAULT_SETTINGS, reported: number | null = 0) {
+	async function runWith(reported: number | null = 0) {
 		const p = makePreviewView();
-		const state = new PositionState(settings);
+		const state = new PositionState(DEFAULT_SETTINGS);
 		state.noAnchorLeafIds.add('leaf-1');
 		const modes = new RestoreModes(state);
 		const pixels = (modes as unknown as {
@@ -153,7 +153,7 @@ describe('阅读视图的短遮罩不受开关管', () => {
 		return { p, settle, elapsed: Date.now() - startedAt, during };
 	}
 
-	it('出厂默认关也涂 400ms 短盖，揭幕后位置仍施加', async () => {
+	it('涂 400ms 短盖，揭幕后位置仍施加', async () => {
 		const { p, settle, elapsed, during } = await runWith();
 
 		expect(during).toBe('0');
@@ -162,14 +162,6 @@ describe('阅读视图的短遮罩不受开关管', () => {
 		expect(p.applies).toEqual([10, 10]);
 		expect(settle).not.toHaveBeenCalled();
 		expect(elapsed).toBeGreaterThanOrEqual(RESTORE_MASK_BUDGET_PREVIEW - 100);
-		expect(elapsed).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW + 400);
-	});
-
-	it('开关开着也不延长阅读遮罩，仍按同一条预算收手', async () => {
-		const { p, elapsed, during } = await runWith({ ...DEFAULT_SETTINGS, restoreOpenCover: true });
-
-		expect(during).toBe('0');
-		expect(p.view.contentEl.style.opacity).toBe('');
 		expect(elapsed).toBeLessThan(RESTORE_MASK_BUDGET_PREVIEW + 400);
 	});
 
