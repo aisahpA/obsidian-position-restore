@@ -102,6 +102,9 @@ function makeView(opts: {
 	cursor?: { line: number; ch: number };
 	// 该模式报告的自己那点位置；null 表示一个还没追上来的阅读渲染器。
 	modeScroll?: number | null;
+	// 有它就代表源码模式里的那个 CM6 视图：光标走一次不滚视口的 dispatch，而不是
+	// `Editor` 门面上那次默认会滚的 setCursor（见 edges.placeCaretQuietly）。
+	cm?: { state: { doc: { lines: number; line(n: number): { from: number; to: number } } }; dispatch: unknown };
 }) {
 	const lines = ['one', 'two', 'three'];
 	const cursor = opts.cursor ?? { line: 0, ch: 0 };
@@ -111,6 +114,7 @@ function makeView(opts: {
 		lastLine: () => lines.length - 1,
 		getCursor: () => cursor,
 		setCursor: vi.fn(),
+		cm: opts.cm,
 	};
 	opts.scroller.className = opts.mode === 'source' ? 'cm-scroller' : 'markdown-preview-view';
 	const contentEl = document.createElement('div');
@@ -126,6 +130,8 @@ function makeView(opts: {
 			getScroll: () => (opts.modeScroll !== undefined ? opts.modeScroll : opts.topLine ?? 300),
 		},
 		setEphemeralState: vi.fn(),
+		// 运行时 API（obsidian.d.ts 未收录）：只把当前位置写进 `view.scroll`，不移动视口。
+		syncScroll: vi.fn(),
 		// 两种模式都算：`view.editor` 是这个 leaf 的编辑模式，无论正在显示什么它都在、都活着
 		// （见 caretToEdge）—— 阅读模式下不**显示**光标而已。
 		editor,
@@ -134,6 +140,7 @@ function makeView(opts: {
 		getViewType: () => 'markdown',
 	}) as MarkdownView & {
 		editor: typeof editor;
+		syncScroll: ReturnType<typeof vi.fn>;
 	};
 	(view as unknown as { leaf: unknown }).leaf = { id: 'leaf-1', view, containerEl };
 	return { view, editor };
@@ -240,6 +247,36 @@ describe('移到笔记的一端', () => {
 		// 是把它放好，不是把它显示出来：切到编辑之后它才变得可见，而切模式带过去的是滚动和
 		// 折叠，从来不是选区。
 		expect(editor.setCursor).toHaveBeenCalledWith({ line: 0, ch: 0 });
+	});
+
+	// 源码模式里光标走一次**不滚视口**的 dispatch：`Editor.setCursor` 默认会滚，而那次滚动排在
+	// CM 的 measure 阶段，晚于 applyEdge 的同步写 —— 表格块附近它会拿整块矩形落点，把已经落对
+	// 的位置整个盖掉（见 edges.placeCaretQuietly）。
+	it('源码模式：光标静默落，不让编辑器顺手滚一次', () => {
+		const scroller = makeScroller(1000, 200, 0);
+		const dispatch = vi.fn();
+		const { view, editor } = makeView({
+			mode: 'source',
+			scroller,
+			cm: {
+				state: {
+					doc: {
+						lines: 3,
+						line: (n: number) => ({ from: (n - 1) * 6, to: (n - 1) * 6 + 5 }),
+					},
+				},
+				dispatch,
+			},
+		});
+
+		moveToEdge(view, 'bottom');
+
+		// 末行行尾：第三行的 to。
+		expect(dispatch).toHaveBeenCalledWith({
+			selection: { anchor: 17, head: 17 },
+			scrollIntoView: false,
+		});
+		expect(editor.setCursor).not.toHaveBeenCalled();
 	});
 });
 
@@ -486,7 +523,7 @@ describe('光标站在那一端', () => {
 // 而滚一个虚拟化的预览永远达不到这个年纪。所以在阅读模式下要到某一端、再切到编辑，就会
 // 续到读者**按下命令之前**站的位置。
 describe('抵达要送到视图，而不只是送到滚动容器', () => {
-	it('要告诉视图本身 —— setMode() 带过去的就是它', async () => {
+	it('记进 view.scroll（setMode() 带过去的就是它），不重新施加一次滚动', async () => {
 		const { view } = makeView({
 			mode: 'preview',
 			scroller: makeScroller(1000, 200, 400),
@@ -495,7 +532,10 @@ describe('抵达要送到视图，而不只是送到滚动容器', () => {
 
 		await syncViewScroll(view);
 
-		expect(view.setEphemeralState).toHaveBeenCalledWith({ scroll: 142 });
+		expect(view.syncScroll).toHaveBeenCalledTimes(1);
+		// setEphemeralState 会让 core 走 applyScroll(行号)：那是一次重施加，而「行号 → 行块顶」
+		// 的往返对表格那种整体 widget 不精确，会把已经落对的视口再挪走（见 edges.syncViewScroll）。
+		expect(view.setEphemeralState).not.toHaveBeenCalled();
 	});
 
 	it('等一个还没追上的渲染器，而不是捧着一个陈旧的数字往前走', async () => {
@@ -507,15 +547,19 @@ describe('抵达要送到视图，而不只是送到滚动容器', () => {
 		let caught = false;
 		(view.currentMode as unknown as { getScroll: () => number | null })
 			.getScroll = () => (caught ? 42 : null);
+		const seen: (number | null)[] = [];
+		view.syncScroll.mockImplementation(() => {
+			seen.push((view.currentMode as unknown as { getScroll: () => number | null }).getScroll());
+		});
 
 		const syncing = syncViewScroll(view);
 		caught = true;
 		await syncing;
 
-		expect(view.setEphemeralState).toHaveBeenCalledWith({ scroll: 42 });
+		expect(seen).toEqual([42]);
 	});
 
-	it('渲染器始终不回答时就什么也不说', async () => {
+	it('渲染器始终不回答时就什么都不记', async () => {
 		const { view } = makeView({
 			mode: 'preview',
 			scroller: makeScroller(1000, 200, 400),
@@ -524,7 +568,7 @@ describe('抵达要送到视图，而不只是送到滚动容器', () => {
 
 		await syncViewScroll(view);
 
-		expect(view.setEphemeralState).not.toHaveBeenCalled();
+		expect(view.syncScroll).not.toHaveBeenCalled();
 	});
 });
 
@@ -615,7 +659,7 @@ describe('到端点这一下算不算一步', () => {
 		manager.goToEdge('top');
 		await new Promise((resolve) => window.setTimeout(resolve, 600));
 
-		expect(view.setEphemeralState).toHaveBeenCalled();
+		expect(view.syncScroll).toHaveBeenCalled();
 	});
 
 	it('只有在笔记是当前视图时才可用', () => {

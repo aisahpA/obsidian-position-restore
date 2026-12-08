@@ -104,9 +104,19 @@ export async function syncViewScroll(view: MarkdownView): Promise<void> {
 		// 阅读渲染器还没跟上时是 null：等一帧，而不是把一个并不代表笔记位置
 		// 的数字交给切换。
 		if (at != null && Number.isFinite(at)) {
-			// setMode() 自己走的那扇门：它设好这个字段**并且**移动当前模式，对我们
-			// 来说就是重新应用一遍已经持有的位置。
-			view.setEphemeralState({ scroll: at });
+			// 只记、不施加：syncScroll() 把当前位置写进 `view.scroll`，切模式时 setMode()
+			// 带的就是这个字段。
+			//
+			// 不用 `setEphemeralState({scroll})` —— 它会让 core 走 `applyScroll(行号)`，而
+			// 「行号 → 行块顶」这条往返对表格那种整体 widget 不精确：实测把已经落对的视口
+			// 又挪走 72px（正好一张表的高度），也就是读者看到的「跳末尾时先到底、随后回跳到
+			// 表格顶部」。落点已经由 applyEdge 定好，这里只补记录。
+			//
+			// syncScroll 是运行时 API，obsidian.d.ts 没有收录（解包 app.js 实证：它做的正是
+			// 读 currentMode.getScroll() 写进 view.scroll）。拿不到就什么都不做：少一次记录
+			// 顶多让切模式回到命令前的位置，好过一次把落点挪走的施加。
+			const recorder = view as unknown as { syncScroll?: () => void };
+			recorder.syncScroll?.();
 			return;
 		}
 		await nextPaint();
@@ -171,6 +181,35 @@ function applyEdge(el: HTMLElement, edge: NoteEdge): void {
 	el.scrollTop = edgeTarget(el, edge);
 }
 
+// 静默落光标用到的 CM6 视图：源码模式里 `Editor` 门面背后就是它。
+type QuietCm = {
+	state: { doc: { lines: number; line(n: number): { from: number; to: number } } };
+	dispatch(spec: { selection: { anchor: number; head: number }; scrollIntoView: boolean }): void;
+};
+
+// 把光标放到某一行的某个列上，**但不让编辑器顺手滚一次**。
+//
+// `Editor.setCursor` 内部是一次 `dispatch({selection}, {scrollIntoView:…})`，默认真滚；而且
+// core 会先把落在 atomic range（表格那种整体 widget）里的行推到块端，CM 的 nearest 再对
+// **整块**矩形落点：块比视口高就贴块底、矮就贴块顶。这就是「跳笔记末尾先到底、随后被拉到
+// 表格附近」的成因 —— 那次滚动排在 measure 阶段，晚于 moveToEdge 里 applyEdge 的同步写，
+// 于是把落点盖掉。两端本来就由 applyEdge 定视口，光标只是要跟着走，所以这一次 dispatch 不滚。
+// 同一手法见 `capture/ephemeral.ts` 的 `applyCursorQuietly`（12-07 定的「光标静默落、滚动是
+// 主角」）。
+function placeCaretQuietly(editor: Editor, line: number, ch: number): void {
+	const holder = editor as unknown as { cm?: QuietCm; cm6?: QuietCm };
+	const cm = holder.cm ?? holder.cm6;
+	if (!cm) {
+		// 拿不到 CM6 视图：只剩门面可用，这一次会连带滚动。
+		editor.setCursor({ line, ch });
+		return;
+	}
+	const at = Math.max(0, Math.min(cm.state.doc.lines - 1, line));
+	const info = cm.state.doc.line(at + 1);
+	const anchor = Math.max(info.from, Math.min(info.to, info.from + Math.max(0, ch)));
+	cm.dispatch({ selection: { anchor, head: anchor }, scrollIntoView: false });
+}
+
 // 编辑器键会留下的那个光标：第一行行首，或最后一行的行尾。
 // **两种**模式都给一个：阅读视图不显示光标，但 `view.editor` 是它的编辑模式，随 leaf 一起
 // 建出来、留在预览背后 —— 而切换模式会把滚动与折叠带过去，从不带选区。在这里放好它，正是
@@ -181,7 +220,7 @@ export function caretToEdge(view: MarkdownView, edge: NoteEdge): void {
 	if (!editor)
 		return;
 	const line = edge === 'top' ? 0 : editor.lastLine();
-	editor.setCursor({ line, ch: edge === 'top' ? 0 : editor.getLine(line).length });
+	placeCaretQuietly(editor, line, edge === 'top' ? 0 : editor.getLine(line).length);
 }
 
 // 第三方视图里的两端。那里没有「笔记末尾」这回事：没有反向链接面板、没有移动端浮条，也没有
@@ -194,10 +233,10 @@ export function scrollToEdge(scroller: HTMLElement, edge: NoteEdge): void {
 }
 
 // 同一个 Editor 门面（第三方视图通过 `workspace.activeEditor` 交出来的那个）上的光标 ——
-// 与 caretToEdge 留下的是同一对位置。
+// 与 caretToEdge 留下的是同一对位置，同样不替调用方滚一次：视口由 scrollToEdge 定。
 export function caretToEditorEdge(editor: Editor, edge: NoteEdge): void {
 	const line = edge === 'top' ? 0 : editor.lastLine();
-	editor.setCursor({ line, ch: edge === 'top' ? 0 : editor.getLine(line).length });
+	placeCaretQuietly(editor, line, edge === 'top' ? 0 : editor.getLine(line).length);
 }
 
 function scrollEdgeTarget(scroller: HTMLElement, edge: NoteEdge): number {
