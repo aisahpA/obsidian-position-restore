@@ -11,7 +11,7 @@ import {
 import { NavFunnel, NavFunnelSink, NavLeave, NavRecording } from '@/nav/funnel';
 import { PaneTarget } from '@/nav/pane';
 import {
-	isMainAreaLeaf, viewTypeIsMissing,
+	isMainAreaLeaf, openTargetLeaf, viewTypeIsMissing,
 	viewIcon as readViewIcon, viewLabel as readViewLabel, viewState as readViewState,
 } from '@/shared/leaf';
 import { loadNavHistory, persistNavHistory } from './store';
@@ -569,8 +569,12 @@ export class NavStack implements NavFunnelSink {
 			this.app.workspace.setActiveLeaf(opened, { focus: true });
 			return;
 		}
-		const leaf = this.findLeafById(leafId)
-			?? this.recentMainLeaf();
+		// 固定标签页不换页（见 isPinnedLeaf）：读者钉住的那篇被换掉，比多开一张标签页糟得多。
+		// 这一支自己不做「同一篇就不打开」的短路，所以钉住的那篇点了也会绕开它。
+		// 只守这一处：修饰键那一路（下面 `target` 分支）本来就开在别的新标签页上，后退/前进
+		// 则故意按记录里的 leaf 恢复（见 execute 跨标签页那一支）。
+		const leaf = openTargetLeaf(this.app, this.findLeafById(leafId)
+			?? this.recentMainLeaf());
 		if (!leaf)
 			return;
 		if (this.app.workspace.getActiveViewOfType(FileView)?.leaf !== leaf)
@@ -717,6 +721,10 @@ export class NavStack implements NavFunnelSink {
 		}
 
 		// 跨标签页：重新激活原来的 leaf。leaf 已关则回落到当前活跃的那个。
+		//
+		// 这里**不**给固定标签页让路，和最近文件那一处故意不一样：条目记的是读者当初真正待过的
+		// 那个 leaf，他在它里面换过文件，后退回去要恢复的就是那一次。让开反而把一次后退变成
+		// 「在别处新开一篇」。固定页被随手换掉是从「打开」那一头挡住的（见 openFilePlain）。
 		if (targetLeaf && targetLeaf !== activeLeaf) {
 			await this.openInLeaf(targetLeaf, target);
 			return;

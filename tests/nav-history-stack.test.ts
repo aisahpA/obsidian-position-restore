@@ -1265,6 +1265,23 @@ describe('NavStack.navigate', () => {
 		expect(stOf(late.places.entries[0])).toBeUndefined();
 	});
 
+	it('条目记的 leaf 是固定标签页时，遍历照样在它里面恢复（不退让）', async () => {
+		// 后退/前进和最近文件的普通打开故意不一样：条目记的是读者当初真正待过的那个
+		// leaf，他在它里面换过文件，后退回去要恢复的就是那一次。让开反而把一次后退变成
+		// 「在别处新开一篇」。固定页被随手换掉是从「打开」那一头挡住的。
+		const { app, targetLeaf } = makeCrossTabHarness();
+		(targetLeaf as unknown as { pinned: boolean }).pinned = true;
+
+		const nav = makeNav(app);
+		(nav.stack as unknown as { findLeafById: (id: string) => unknown }).findLeafById = () => targetLeaf;
+		nav.funnel.recordOpen('a.md', 'leaf-2');
+		nav.funnel.recordOpen('c.md', 'leaf-1');
+		await nav.stack.navigate(-1);
+
+		expect(targetLeaf.openFile).toHaveBeenCalledTimes(1);
+		expect(targetLeaf.openFile.mock.calls[0][0]).toMatchObject({ path: 'a.md' });
+	});
+
 	it('跨标签页后退会重新激活原来那个 leaf，并在那里打开文件', async () => {
 		const targetLeaf = {
 			id: 'leaf-2',
@@ -1684,6 +1701,27 @@ describe('NavStack —— 兜底选叶只问主区域', () => {
 
 		await expect(h.nav.stack.openFilePlain('b.md', 'leaf-gone')).resolves.toBeUndefined();
 		expect(h.openFile).not.toHaveBeenCalled();
+	});
+
+	it('记录里那个 leaf 是固定标签页时，普通打开绕到它后面去', async () => {
+		// 固定标签页是读者钉住的：从最近文件打开一篇新笔记落进它身上，读起来就是「我固定
+		// 的那篇被换掉了」。这是唯一一处退让 —— 后退/前进按记录里的 leaf 恢复，不让。
+		const h = makeSidebarHarness({ leaves: [{ id: 'leaf-1', file: 'a.md', markdown: true }] });
+		(h.leaves[0] as unknown as { pinned: boolean }).pinned = true;
+
+		await h.nav.stack.openFilePlain('b.md', 'leaf-1');
+
+		expect(h.ws.getLeaf).toHaveBeenCalledWith('tab');
+		expect(h.openFile.mock.contexts[0]).toBe(h.newLeaf);
+	});
+
+	it('没固定时，普通打开仍然落在记录里那个 leaf 上', async () => {
+		const h = makeSidebarHarness({ leaves: [{ id: 'leaf-1', file: 'a.md', markdown: true }] });
+
+		await h.nav.stack.openFilePlain('b.md', 'leaf-1');
+
+		expect(h.openFile.mock.contexts[0]).toBe(h.leaves[0]);
+		expect(h.ws.getLeaf).not.toHaveBeenCalled();
 	});
 });
 

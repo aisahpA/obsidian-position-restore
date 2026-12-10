@@ -156,6 +156,49 @@ export function viewIcon(view: View | undefined): string | undefined {
 // 视图还没真正建起来的 leaf：workspace 恢复标签页时先放一个占位符，它照着存下的 state 来回答
 // 视图的问题 —— 而这个占位符不是视图自己的类，所以对笔记的标签页来说 `instanceof FileView`
 // 是 false（手机回到某个标签页就是这样的）。仅运行期存在，公开类型里没有。
+// 读者钉住的标签页。打开一篇新笔记落进它身上，读起来就是「我固定的那篇被换掉了」，所以
+// 「从别处打开一篇笔记」这条路要先让开它（见 00-改前必读 §4）。
+//
+// 字段只在运行期存在。**只有 `pinned: true` 才算钉着** —— 这个函数是「让开路」的判据，读错成
+// 「钉着」会把每一次普通打开都赶到新标签页上去；读不到这个字段的构建（以及测试桩）就是没钉。
+export function isPinnedLeaf(leaf: WorkspaceLeaf | null | undefined): boolean {
+	const flag = (leaf as unknown as { pinned?: unknown } | null | undefined)?.pinned;
+	return flag === true || flag === 'true';
+}
+
+// 固定 leaf 被「让开」时新标签页开在哪：同一分组里紧跟在它后面的那个标签页，没有就新建。
+//
+// 为什么不在原 leaf 上 `getLeaf('tab')`：固定 leaf 是分组的第一个星标时，原生的「新建标签页」
+// 会开在它前面 —— 正好是读者面前那张标签页原样换掉的样子。固定 leaf 不是第一个时，原生规则
+// 本来就落在它后面，走那条路能保住「与固定的那篇同组」。同组最后一个标签页固定时，原生会给
+// 一个空白新标签页，读起来是「换页后是空的」，所以这时直接新建。
+export function siblingLeaf(app: App, leaf: WorkspaceLeaf): WorkspaceLeaf {
+	const tabs = (leaf as unknown as {
+		parent?: { children?: WorkspaceLeaf[]; createLeaf?: () => WorkspaceLeaf };
+	}).parent;
+	const kids = tabs?.children;
+	const index = kids?.indexOf(leaf) ?? -1;
+	const sibling = index >= 0 ? kids?.[index + 1] : undefined;
+	if (sibling && !isPinnedLeaf(sibling))
+		return sibling;
+	const created = tabs?.createLeaf?.();
+	if (created)
+		return created;
+	return app.workspace.getLeaf('tab');
+}
+
+// 一次「从别处打开一篇笔记」该落进哪个 leaf。没钉住就直接用传进来的那个；钉住了就绕到它
+// 后面去（见 siblingLeaf）。返回 null 表示「让开了，但一个能落的标签页也没拿到」—— 调用方
+// 这时应当什么都不做，而不是退回去换掉那张固定的。
+//
+// 只给最近文件的普通打开用。后退/前进不走这里：条目记的是读者当初真正待过的那个 leaf，
+// 他在它里面换过文件，那就该在那里恢复（见 execute 跨标签页那一支）。
+export function openTargetLeaf(app: App, leaf: WorkspaceLeaf | undefined): WorkspaceLeaf | undefined | null {
+	if (!leaf)
+		return leaf;
+	return isPinnedLeaf(leaf) ? siblingLeaf(app, leaf) : leaf;
+}
+
 export function isDeferredLeaf(leaf: WorkspaceLeaf | null | undefined): boolean {
 	return !!(leaf as unknown as { isDeferred?: boolean } | null | undefined)?.isDeferred;
 }
