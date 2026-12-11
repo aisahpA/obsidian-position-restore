@@ -64,7 +64,7 @@
         └──► NavPlaces（recent-files/places.ts）存「地点」 → 最近文件列表
 ```
 
-两个 store **互不 import**，谁也不知道对方存在。接线在 [`manager.ts:65`](/src/position/manager.ts#L65) 起：
+两个 store **互不 import**，谁也不知道对方存在。接线在 [`manager.ts:77`](/src/position/manager.ts#L77) 起：
 manager 把 funnel 的两个订阅分别翻译成两个 store 各自的方言。
 
 ## 4. 「步」与「地点」不是一回事

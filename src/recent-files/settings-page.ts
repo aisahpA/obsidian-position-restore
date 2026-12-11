@@ -1,5 +1,5 @@
 import { SettingDefinitionItem, TextComponent } from 'obsidian';
-import { SettingsPageContext, intro, hotkeys } from '@/settings/page';
+import { SettingsPageContext, intro, hotkeys, note } from '@/settings/page';
 import { FolderSuggestModal, PropertySuggestModal, PropertyValueModal } from '@/settings/pickers';
 import { t } from '@/i18n';
 
@@ -271,6 +271,38 @@ export function recentFilesSettingsPage(ctx: SettingsPageContext): SettingDefini
 						},
 					},
 				},
+			],
+		},
+		// 打开方式：两个只在这台设备生效的开关（存 localStorage，不进 data.json，见
+		// recent-files/open-mode.ts）。放在最后一组：前两组回答「收谁」与「长什么样」，
+		// 这一组回答「点开它时去哪儿」，是读完列表之后才会问的问题。
+		{
+			type: 'group',
+			heading: t('recentFiles.openMode.heading'),
+			items: [
+				{
+					name: t('recentFiles.openMode.newTab.name'),
+					desc: t('recentFiles.openMode.newTab.desc'),
+					control: {
+						type: 'toggle',
+						key: 'recentFilesOpenInNewTab',
+					},
+				},
+				{
+					name: t('recentFiles.openMode.reuse.name'),
+					desc: t('recentFiles.openMode.reuse.desc'),
+					// 关掉第一行之后「切回已打开的标签页」没有意义：整行藏起来（不是置灰）。
+					// 改完第一行由 settings/tab.ts 的 setControlValue 调 refreshDomState 重算。
+					visible: () => ctx.plugin.recentFilesOpenMode.value.openInNewTab,
+					control: {
+						type: 'toggle',
+						key: 'recentFilesReuseOpen',
+					},
+				},
+				// 打开动作是「别人也能接管」的一件事：装了给 openFile 打补丁的插件（Open Tab
+				// Settings 的去重）时，我们新开的标签页会被它并回已有那个。这是那一侧的策略，
+				// 不归这一页管，但读者有权在这里知道。
+				note(t('recentFiles.openMode.note')),
 			],
 		},
 	];

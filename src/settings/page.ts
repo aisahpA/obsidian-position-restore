@@ -34,6 +34,20 @@ export function intro(desc: string): SettingGroupItem {
 	};
 }
 
+// 某一组最后的一行脚注：没有名字、没有控件，只说一句这一组共有的前提或边界（例如
+// 「打开动作会被别的插件接管」）。与 intro 的分工是位置和语气：intro 是整页的自我
+// 介绍，这个只属于它所在的那一组。`searchable: false` 同样不让它进设置搜索。
+export function note(desc: string): SettingGroupItem {
+	return {
+		name: '',
+		searchable: false,
+		render: (setting) => {
+			setting.setDesc(desc);
+			setting.settingEl.addClass('position-restore-page-note');
+		},
+	};
+}
+
 // 一行快捷键，为某个页面而建：先是它自己那句话，然后是「属于该页」的命令，以及每条
 // 命令被绑到哪个键（以 app 报告的为准）。一条什么都没绑的命令也直说，这正是这一行
 // 存在的意义——读者在这里知道这个功能到底有没有快捷键。旁边的按钮打开 app 自己的

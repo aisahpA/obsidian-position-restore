@@ -17,12 +17,12 @@
 
 ## 入口在哪
 
-- [`onload`](/src/main.ts#L16)。**装配顺序有讲究**，见下。
-- [`PositionManager`](/src/position/manager.ts#L38)—— 门面。安装期三个 `install*`，运行期
+- [`onload`](/src/main.ts#L20)。**装配顺序有讲究**，见下。
+- [`PositionManager`](/src/position/manager.ts#L42)—— 门面。安装期三个 `install*`，运行期
   `sampleActiveView`、`navigateBack/Forward`、`goToEdge`、`applyChangedSettings` 等。
 - [`PositionState`](/src/position/state.ts#L16)—— 所有跨阶段状态都挂在它上面。
 
-## 数据怎么流：装配顺序（[`main.ts:onload()`](/src/main.ts#L16) 起）
+## 数据怎么流：装配顺序（[`main.ts:onload()`](/src/main.ts#L20) 起）
 
 ```
 1. loadSettings()         ← Object.assign 合并进既有对象，对象身份不能换（见下）
@@ -63,7 +63,7 @@ places.attach({openFile→stack.openFilePlain,
 
 ## 有哪些坑
 
-**设置写入只有一条路径**（[`setControlValue()`](/src/settings/tab.ts#L49)）：浅拷贝快照 → 就地写字段 →
+**设置写入只有一条路径**（[`setControlValue()`](/src/settings/tab.ts#L61)）：浅拷贝快照 → 就地写字段 →
 `manager.applyChangedSettings(before)`（按 diff 决定后果）→ 命中 `BROWSER_PREF_KEYS`
 就请求面板重画 → `saveSettings()` → 命中 `PAGE_SHAPE_KEYS` 就整页重绘。
 外部改写 `data.json`（[`main.ts:onExternalSettingsChange()`](/src/main.ts#L76)）走**同一张表**。
@@ -92,7 +92,7 @@ places.attach({openFile→stack.openFilePlain,
 
 **同一个命令也作用在第三方视图上**（youtnote 这类插件把正文画在自己的视图里）：目标由
 [`viewInUse`](/src/shared/leaf.ts#L41) 答出（活动视图在侧栏里才退回主区最近用过的那个），
-markdown 走上面那条老路；别的视图走 [`goToViewEdge`](/src/position/manager.ts#L286)：
+markdown 走上面那条老路；别的视图走 [`goToViewEdge`](/src/position/manager.ts#L327)：
 用 [`scrollContainerIn`](/src/shared/wait.ts#L215) 找真正在滚的元素、只滚、不记步、不 hold。
 光标只有在 [`editorForView`](/src/shared/leaf.ts#L90) 能证明「这个编辑器属于这个视图」时才动
 （`workspace.activeEditor` 那条通道），证不出来就只滚。

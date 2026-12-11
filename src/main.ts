@@ -5,6 +5,7 @@ import { CursorPositionDatabase } from './position/storage/database';
 import { PositionManager } from './position/manager';
 import { RECENT_FILES_VIEW_TYPE } from './recent-files/browser/view';
 import { NAV_SOURCE_ID } from './recent-files/browser/constants';
+import { RecentFilesOpenModeStore } from './recent-files/open-mode';
 import { t } from './i18n';
 
 
@@ -12,11 +13,19 @@ export default class PositionRestorePlugin extends Plugin {
 	settings!: PluginSettings;
 	database!: CursorPositionDatabase;
 	manager!: PositionManager;
+	// 「最近文件」的打开方式：只存本机（见 recent-files/open-mode.ts）。设置页写它，manager
+	// 每次打开前现读，所以改完立刻生效，不用重启、也不用重画面板。
+	recentFilesOpenMode!: RecentFilesOpenModeStore;
 
 	async onload() {
 		await this.loadSettings();
+		this.recentFilesOpenMode = new RecentFilesOpenModeStore(this.app);
+		this.recentFilesOpenMode.load();
 		this.database = new CursorPositionDatabase(this, this.settings);
-		this.manager = new PositionManager(this.app, this.database, this.settings);
+		this.manager = new PositionManager(
+			this.app, this.database, this.settings,
+			() => this.recentFilesOpenMode.value,
+		);
 		await this.database.readDb();
 
 		this.addSettingTab(new SettingTab(this.app, this));

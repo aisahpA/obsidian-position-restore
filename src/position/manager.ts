@@ -21,7 +21,7 @@ import {
 	createRecentFilesView,
 } from '@/recent-files/browser/view';
 import { PathBookkeeper } from './path-bookkeeping';
-import { isRecordableViewType } from '@/nav/entry';
+import { NavEntry, isRecordableViewType } from '@/nav/entry';
 import { isMainAreaLeaf, editorForView, viewIcon, viewLabel, viewInUse, viewState } from '@/shared/leaf';
 import { scrollContainerIn } from '@/shared/wait';
 import {
@@ -29,6 +29,10 @@ import {
 	scrollToEdge, syncViewScroll,
 } from './edges';
 import { readNavEntryState } from './capture/ephemeral';
+import { PaneTarget } from '@/nav/pane';
+import {
+	DEFAULT_RECENT_FILES_OPEN_MODE, RecentFilesOpenMode, focusExistingLeaf, resolveRecentOpen,
+} from '@/recent-files/open-mode';
 
 // 门面，扣在若干协作者之上，归插件所有；main.ts 只跟这一个类打交道。
 // 每个方法都派发给负责该关注点的那一块 —— 这里自己不持有任何状态。
@@ -56,6 +60,9 @@ export class PositionManager {
 		// 那唯一的共享设置对象（main.ts 赋一次值，设置标签页就地对它做改动），
 		// 存成字段是因为浏览器会从它身上实时读自己的偏好。
 		private settings: PluginSettings,
+		// 「最近文件」那两个只存本机的开关（见 recent-files/open-mode.ts）。做成读取函数而不是
+		// 值：设置页写插件字段，这里每次打开前现读，于是改完立即生效，不用重画面板。
+		private getOpenMode: () => RecentFilesOpenMode = () => DEFAULT_RECENT_FILES_OPEN_MODE,
 	) {
 		this.app = app;
 		this.database = database;
@@ -73,9 +80,9 @@ export class PositionManager {
 			onHere: (entry) => this.places.markCurrent(entry),
 		});
 		this.places.attach({
-			openFile: (path, leafId, target) => this.stack.openFilePlain(path, leafId, target),
-			openJump: (entry, target) => this.stack.travelTo(entry, target),
-			openView: (entry, target) => this.stack.openViewPlace(entry, target),
+			openFile: (path, leafId, target) => this.openRecentFile(path, leafId, target),
+			openJump: (entry, target) => this.openRecentJump(entry, target),
+			openView: (entry, target) => this.openRecentView(entry, target),
 		});
 		this.store = new PositionStore(app, database);
 		this.sampler = new Sampler(app, this.store, settings, this.state, this.funnel);
@@ -84,6 +91,40 @@ export class PositionManager {
 		this.explorerPreview = new ExplorerPreviewFocus(app, database, settings);
 		this.backgroundSettler = new BackgroundSettler(app, this.store, this.state);
 		this.bookkeeper = new PathBookkeeper(app, this.store, [this.stack, this.places], this.state);
+	}
+
+	// ===== 最近文件列表的打开方式 =====
+	//
+	// 三个入口（文件行、大纲行、视图行）共用 open-mode.ts 里的一份判定。target 有值 = 读者按了
+	// 修饰键，或从右键菜单里选了「在新标签页中打开」：那一路原样交给栈，永不参与去重。
+	//
+	// 「已打开」只认主区域、当前窗口、真正落脚在文件上的标签页；侧栏、悬停预览浮窗、弹窗窗口
+	// 都不算。这里只负责把判定结果交给栈，自己不判断哪一页算「开着」。
+
+	private async openRecentFile(path: string, leafId: string, target?: PaneTarget): Promise<void> {
+		const decision = resolveRecentOpen(this.app, this.getOpenMode(), 'file', { path, leafId }, target);
+		if (decision.leaf) {
+			await focusExistingLeaf(this.app, decision.leaf);
+			return;
+		}
+		await this.stack.openFilePlain(path, decision.leafId, decision.target);
+	}
+
+	private async openRecentJump(entry: NavEntry, target?: PaneTarget): Promise<void> {
+		if (entry.kind === 'view') {
+			await this.openRecentView(entry, target);
+			return;
+		}
+		const decision = resolveRecentOpen(this.app, this.getOpenMode(), 'heading', entry, target);
+		// 栈靠条目自己的 leafId 找落点（stack.ts 的 execute → findLeafById），命中时得先把
+		// 这一份改成找到的标签页。travelTo 推入的是 {...place}：改的是这份原对象，副本跟着改。
+		entry.leafId = decision.leafId;
+		await this.stack.travelTo(entry, decision.target);
+	}
+
+	private async openRecentView(entry: NavEntry, target?: PaneTarget): Promise<void> {
+		const decision = resolveRecentOpen(this.app, this.getOpenMode(), 'view', entry, target);
+		await this.stack.openViewPlace(entry, decision.target);
 	}
 
 	installPatches(registerCleanup: (fn: () => void) => void) {

@@ -14,6 +14,7 @@
 |---|---|
 | `recent-files/places.ts` | 仓库：去重、上限、钉住、MRU、**把 jump 降级成 visit** |
 | `recent-files/places-store.ts` | 落盘（localStorage，版本 3） |
+| `recent-files/open-mode.ts` | 「打开方式」的本机存储（不进 data.json）、三个入口共用的判定与切回动作 |
 | `recent-files/browser/view.ts` / `modal.ts` | 两个壳：常驻侧栏 / 对话框 |
 | `recent-files/browser/body.ts` | 两个壳共用的一切：工具栏、键盘、跳转、右键菜单 |
 | `recent-files/browser/arrows.ts` | 列表脚下那四个箭头（后退/前进 + 当前视图两端：markdown 或第三方视图） |
@@ -60,6 +61,14 @@ list.hoverAt → preview.hoverRow → hit ? hit.line : (wantsLine? d.lineIndex :
    → 等 app 把 popover 回写进 hoverParent.hoverPopover
    → PreviewSettle.tick 发现 → lift + body 的 list.hideTip()
 ```
+
+**「打开方式」是打开那一刻现读的两个本机开关**（[`open-mode.ts`](/src/recent-files/open-mode.ts#L14)），不随记录走：
+
+- 存在哪：`app.loadLocalStorage` / `app.saveLocalStorage`，键 `position-restore:recent-files-open-mode`。按库隔离、不进 data.json，于是同一本库里的手机和电脑各记各的；换库、换设备看到的是默认值，旧版本或存坏的数据也退回默认。
+- 谁写：设置页最后一组（[`settings-page.ts:281`](/src/recent-files/settings-page.ts#L281)）→ [`tab.ts` 的 `LOCAL_OPEN_MODE_KEYS`](/src/settings/tab.ts#L34) → [`RecentFilesOpenModeStore.set`](/src/recent-files/open-mode.ts)。这两个键不在 `PluginSettings` 里，`getControlValue` / `setControlValue` 必须在表里岔出去，别顺手塞回 data.json。
+- 谁读：manager 拿的是 `() => plugin.recentFilesOpenMode.value`，每次点击现读，所以改完立刻生效，不用重画面板。
+- 判定收口在 [`resolveRecentOpen`](/src/recent-files/open-mode.ts)：显式 `target`（Cmd/Ctrl、中键、右键菜单）一律直通，永不参与去重；`openInNewTab` 关着直通；开着且 `reuseOpen` 开着时，先找主区域里已经显示这篇笔记的标签页，找不到再开新的。`file` / `heading` 行按路径找，`view` 行不按路径去重，交给栈的视图分支。
+- manager 的三个入口只转交结果：[`openRecentFile`](/src/position/manager.ts) 命中就 [`focusExistingLeaf`](/src/recent-files/open-mode.ts) 切过去；`openRecentJump` 先改条目的 `leafId` 再推栈；`openRecentView` 只传 `target`。
 
 ## 有哪些坑
 
@@ -121,6 +130,14 @@ live buffer / 磁盘文本三级链已于 2026-10-05 随落点行一起撤掉。
 **预览是观察器不是等待**（`hover-settle.ts`）：本面板要按 Mod 键，app 可能十秒后才答，
 任何有期限的等待都会先回家。只动 `opacity` 不动布局。
 
+**「已打开」只认主区域、当前窗口、真正落脚在文件上的标签页**（[`findRecentOpenLeaf`](/src/position/manager.ts#L170)）：侧栏与悬停预览浮窗用 [`isMainAreaLeaf`](/src/shared/leaf.ts#L8) 判掉；`navigation: false` 的跟读视图（大纲、反向链接）用 [`isFileDestination`](/src/shared/leaf.ts#L230) 判掉。**deferred 的标签页算已打开**，路径从它恢复用的 state 读（[`deferredFilePath`](/src/shared/leaf.ts#L236)），切过去时 `loadIfDeferred` 才真正加载。
+
+**去重大纲行要先改条目自己的 `leafId`**（[`openRecentJump`](/src/position/manager.ts#L113)）：栈打开的落点靠 [`findLeafById`](/src/nav-history/stack.ts#L946)，条目上那个 id 过期就会在别处落。改完再 `travelTo`，而 `travelTo` 推入的是副本，改原对象正好同步。
+
+**切回已开标签页不走 `openFilePlain`**：那条路会给固定页让路（见 `00-改前必读` §3），切回却应该就是切回 —— `setActiveLeaf` + `revealLeaf`，deferred 再 `loadIfDeferred`。
+
+**打开动作可能被别的插件接管**：装了给 `WorkspaceLeaf.prototype.openFile` 打补丁的插件（Open Tab Settings 的「去重标签页」）时，我们新开的标签页会被它并回已经打开的那一个再 `detach`，表现是「标签页闪一下、没新开」。这是对方那一侧的策略，我们不去绕；设置页这一组末尾有一行脚注说明它（[`note()`](/src/settings/page.ts#L40)）。
+
 ## 怎么验证它没坏
 
 - `npx vitest run tests/recent-files-browser.test.ts`（纯函数）
@@ -135,3 +152,8 @@ live buffer / 磁盘文本三级链已于 2026-10-05 随落点行一起撤掉。
 - 手工验：搜一个只出现在某个小节标题里的词 —— 那一节应自己成为一行、挂在它的笔记下面，
   点它应落在那一节（而不是笔记开头）。再搜一个在某篇长笔记里**命中超过 8 个**小节的词：
   那篇笔记下面应多出一条更淡的声明，说出还剩几个，而方向键走不过它。
+- `npx vitest run tests/recent-files-open-mode.test.ts tests/manager-recent-open.test.ts` ——
+  「打开方式」的存储契约与三个入口的判定。
+- 手工验「打开方式」：设置 → 最近文件，最下面一组。开第一行，第二行出现；关第一行，它消失。
+  开第一行 + 关第二行，点一篇已经开着的笔记应新开一个；开第一行 + 开第二行，应切回原来那个。
+  Cmd/Ctrl 点、中键、右键菜单选「在新标签页中打开」始终新开；大纲行与视图行也照这个判。

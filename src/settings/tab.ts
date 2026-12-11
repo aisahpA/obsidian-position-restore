@@ -5,6 +5,7 @@ import { navHistorySettingsPage } from '@/nav-history/settings-page';
 import { recentFilesSettingsPage } from '@/recent-files/settings-page';
 import { SettingsPageContext } from './page';
 import { t } from '@/i18n';
+import { RecentFilesOpenMode } from '@/recent-files/open-mode';
 
 // 设置界面——框架认得的是这个 tab，加上三个页面共用的行构造器与选择器（page.ts、pickers.ts）。
 // 各个页面住在它们所配置的功能旁边。
@@ -27,6 +28,14 @@ const BROWSER_PREF_KEYS = new Set([
 // 其余每个键改的只是一个数字或一个答案，持有它的那一行本来就带着新值。
 const PAGE_SHAPE_KEYS = new Set<string>();
 
+// 只存本机的两个开关（见 recent-files/open-mode.ts）：它们不在 plugin.settings 里，
+// getControlValue / setControlValue 因此要在这一处岔出去。表是「控件键 → 插件字段」的翻译，
+// 不在表里的键一律走 settings。
+const LOCAL_OPEN_MODE_KEYS: Record<string, keyof RecentFilesOpenMode> = {
+	recentFilesOpenInNewTab: 'openInNewTab',
+	recentFilesReuseOpen: 'reuseOpen',
+};
+
 export class SettingTab extends PluginSettingTab {
 	plugin: PositionRestorePlugin;
 
@@ -36,6 +45,9 @@ export class SettingTab extends PluginSettingTab {
 	}
 
 	getControlValue(key: string): unknown {
+		const field = LOCAL_OPEN_MODE_KEYS[key];
+		if (field)
+			return this.plugin.recentFilesOpenMode.value[field];
 		return (this.plugin.settings as unknown as Record<string, unknown>)[key];
 	}
 
@@ -47,6 +59,15 @@ export class SettingTab extends PluginSettingTab {
 	// 数组保持自身身份，manager 的逐元素比较也就仍是「比值」；对外部写入产生的、由 JSON.parse
 	// 现建出来的数组来说，这一点是必须的（见 PositionManager.sameList）。
 	async setControlValue(key: string, value: unknown): Promise<void> {
+		const field = LOCAL_OPEN_MODE_KEYS[key];
+		if (field) {
+			this.plugin.recentFilesOpenMode.set(field, value === true);
+			// 「切回已打开的标签页」那一行的 visible 跟着「在新标签页中打开」走：原地重算
+			// 谓词、不重建页面。
+			if (field === 'openInNewTab')
+				this.refreshDomState();
+			return;
+		}
 		const before = { ...this.plugin.settings };
 		(this.plugin.settings as unknown as Record<string, unknown>)[key] = value;
 		this.plugin.manager.applyChangedSettings(before);
